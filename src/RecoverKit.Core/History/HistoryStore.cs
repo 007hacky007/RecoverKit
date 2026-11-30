@@ -85,7 +85,7 @@ public sealed class HistoryStore(string path)
         catch (IOException) when (File.Exists(Path)) { }   // created by another process meanwhile
     }
 
-        private static void EnsureSchema(SqliteConnection c)
+    private static void EnsureSchema(SqliteConnection c)
     {
         long version = (long)Scalar(c, "PRAGMA user_version")!;
         if (version >= SchemaVersion) return;

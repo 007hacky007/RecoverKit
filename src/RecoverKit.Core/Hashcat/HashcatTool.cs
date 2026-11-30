@@ -341,14 +341,14 @@ public sealed partial class HashcatTool
     internal static readonly TimeSpan VersionTimeout = TimeSpan.FromSeconds(20);
     internal static readonly TimeSpan DevicesTimeout = TimeSpan.FromSeconds(90);
 
+    /// <summary>Start of <see cref="StartTimeoutMessage"/> when Smart App Control is not the cause.</summary>
+    internal const string StartTimeoutPrefix = "hashcat did not start within ";
+
     /// <summary>
     /// hashcat --version prints one line without touching any device, so a timeout means the program
     /// did not start: usually antivirus software holding or blocking it (hashcat is often classed as a
     /// "hacking tool").
     /// </summary>
-    /// <summary>Start of <see cref="StartTimeoutMessage"/> when Smart App Control is not the cause.</summary>
-    internal const string StartTimeoutPrefix = "hashcat did not start within ";
-
     internal static string StartTimeoutMessage(string folder, TimeSpan timeout)
         => SmartAppControl.Current() == SmartAppControlState.On ? SmartAppControl.BlockedMessage
          : StartTimeoutPrefix + $"{timeout.TotalSeconds:F0} s. Antivirus software may be scanning or blocking it: " +

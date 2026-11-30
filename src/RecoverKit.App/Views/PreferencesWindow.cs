@@ -534,7 +534,7 @@ public sealed class PreferencesWindow : Window
         {
             if (!await Msg.Ask(this, "Delete the whole attack history? Passwords in the password cache are not affected.", Title)) return;
             try { new HistoryStore(_s.HistoryPath).DeleteAll(); await Msg.Info(this, "Done!", Title); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+            catch (Exception ex) when (ex is not OutOfMemoryException)
             { await Msg.Warn(this, ex.Message, Title); }
         }, 140);
 
