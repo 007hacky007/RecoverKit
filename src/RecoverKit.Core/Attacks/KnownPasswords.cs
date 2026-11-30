@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using RecoverKit.Core.Hashcat;
 
@@ -32,14 +33,16 @@ public static class KnownPasswords
         return result;
     }
 
-    private static string ListPath => Path.Combine(Settings.AppDataDir, "known-passwords.txt");
+    /// <summary>Removes the plaintext lists; they must not outlive the password cache they came from.</summary>
+    public static void Delete(Settings s) => Delete(Settings.AppDataDir);
 
-    /// <summary>Removes the plaintext list; it must not outlive the password cache it came from.</summary>
-    public static void Delete(Settings s) => Delete(ListPath);
-
-    private static void Delete(string path)
+    /// <summary>Removes every known-passwords list in <paramref name="dir"/>.</summary>
+    public static void Delete(string dir)
     {
-        try { File.Delete(path); }
+        try
+        {
+            foreach (var f in Directory.EnumerateFiles(dir, "known-passwords*.txt")) File.Delete(f);
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { DebugLog.Warn("Cannot remove the known passwords list: " + ex.Message); }
     }
 
@@ -48,30 +51,39 @@ public static class KnownPasswords
         var potfiles = new List<string> { s.PotfilePath };
         try { potfiles.AddRange(Directory.EnumerateFiles(s.VolumePasswordCacheDir, "*.potfile").Order(StringComparer.Ordinal)); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-        return Step(s, ListPath, potfiles);
+        return Step(s, Settings.AppDataDir, potfiles);
     }
 
-    public static AttackSpec? Step(Settings s, string outputPath, IEnumerable<string> potfiles)
+    /// <summary>
+    /// The list is written to <c>known-passwords-&lt;hash of content&gt;.txt</c> in <paramref name="outputDir"/>, so a session
+    /// stopped in this step always resumes against the same file. Other content-named files are left in place.
+    /// </summary>
+    public static AttackSpec? Step(Settings s, string outputDir, IEnumerable<string> potfiles)
     {
         IReadOnlyList<byte[]> list = s.DontUsePasswordCache ? [] : Read(potfiles);
         if (list.Count == 0)
         {
-            Delete(outputPath);
+            Delete(outputDir);
             return null;
         }
+        var content = new MemoryStream();
+        foreach (var p in list)
+        {
+            // Only a clean UTF-8 line without control bytes is written raw: the wordlist readers detect the encoding of the
+            // whole file, and decode "$HEX[..]" lines. Everything else goes in as its hex form.
+            content.Write(IsPlainLine(p) ? p : Encoding.ASCII.GetBytes(PasswordConfirmation.HexPlain(p)));
+            content.WriteByte((byte)'\n');
+        }
+        var bytes = content.ToArray();
+        string outputPath = Path.Combine(outputDir, "known-passwords-" + Convert.ToHexString(SHA256.HashData(bytes))[..16].ToLowerInvariant() + ".txt");
         try
         {
-            var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write, Share = FileShare.None };
-            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-            using var f = new FileStream(outputPath, options);
-            foreach (var p in list)
+            if (!File.Exists(outputPath))
             {
-                // Line breaks cannot be written raw. The dictionary readers decode a "$HEX[..]" line, so a password that looks like one is written as its hex form.
-                bool lineBreak = p.Contains((byte)'\n') || p.Contains((byte)'\r');
-                if (lineBreak || (p.Length >= 6 && p.AsSpan().StartsWith("$HEX["u8) && p[^1] == (byte)']'))
-                    f.Write(Encoding.ASCII.GetBytes(PasswordConfirmation.HexPlain(p)));
-                else f.Write(p);
-                f.WriteByte((byte)'\n');
+                var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write, Share = FileShare.None };
+                if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                using var f = new FileStream(outputPath, options);
+                f.Write(bytes);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -84,5 +96,14 @@ public static class KnownPasswords
             Kind = AttackKind.Dictionary, Rules = RulesPreset.AsIs, Dictionaries = [outputPath, null, null, null],
             Label = $"Passwords found earlier ({list.Count})",
         };
+    }
+
+    private static bool IsPlainLine(byte[] p)
+    {
+        if (p.AsSpan().StartsWith(new byte[] { 0xef, 0xbb, 0xbf })) return false;
+        string text;
+        try { text = new UTF8Encoding(false, true).GetString(p); }
+        catch (DecoderFallbackException) { return false; }
+        return !text.Any(char.IsControl) && !(text.StartsWith("$HEX[", StringComparison.Ordinal) && text.EndsWith(']'));
     }
 }

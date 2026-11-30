@@ -18,7 +18,9 @@ public sealed class KnownPasswordsTests : IDisposable
         return path;
     }
 
-    private string Out => Path.Combine(_dir, "known.txt");
+    private string Out => Directory.CreateDirectory(Path.Combine(_dir, "out")).FullName;
+
+    private string Written(AttackSpec? step) => step!.Dictionaries[0]!;
 
     [Fact]
     public void PlainAfterLastColonAndHexDecoded()
@@ -51,7 +53,7 @@ public sealed class KnownPasswordsTests : IDisposable
         var pot = Pot("a.potfile", "h1:one", "h2:$HEX[610a62]", "h3:$HEX[610d62]", "h4:two");
         var step = KnownPasswords.Step(new Settings(), Out, [pot]);
         Assert.NotNull(step);
-        Assert.Equal("one\n$HEX[610a62]\n$HEX[610d62]\ntwo\n", File.ReadAllText(Out));
+        Assert.Equal("one\n$HEX[610a62]\n$HEX[610d62]\ntwo\n", File.ReadAllText(Written(step)));
         Assert.Equal("Passwords found earlier (4)", step!.Describe());
     }
 
@@ -62,17 +64,45 @@ public sealed class KnownPasswordsTests : IDisposable
         var pot = Pot("a.potfile", "h:$HEX[" + Convert.ToHexString("$HEX[24]"u8.ToArray()).ToLowerInvariant() + "]");
         var list = KnownPasswords.Read([pot]);
         Assert.Equal("$HEX[24]", Encoding.UTF8.GetString(list.Single()));
-        KnownPasswords.Step(new Settings(), Out, [pot]);
-        Assert.Equal("$HEX[" + Convert.ToHexString("$HEX[24]"u8.ToArray()).ToLowerInvariant() + "]\n", File.ReadAllText(Out));
-        Assert.Equal(list.Single(), RecoverKit.Core.Hashcat.PasswordConfirmation.PlainBytes(File.ReadAllText(Out).TrimEnd('\n')));
+        var path = Written(KnownPasswords.Step(new Settings(), Out, [pot]));
+        Assert.Equal("$HEX[" + Convert.ToHexString("$HEX[24]"u8.ToArray()).ToLowerInvariant() + "]\n", File.ReadAllText(path));
+        Assert.Equal(list.Single(), RecoverKit.Core.Hashcat.PasswordConfirmation.PlainBytes(File.ReadAllText(path).TrimEnd('\n')));
     }
 
     [Fact]
-    public void NonUtf8BytesAreWrittenRaw()
+    public void NonUtf8BytesAreWrittenHexEncoded()
     {
         var pot = Pot("a.potfile", "h:$HEX[ff00fe]");
-        KnownPasswords.Step(new Settings(), Out, [pot]);
-        Assert.Equal(new byte[] { 0xff, 0x00, 0xfe, (byte)'\n' }, File.ReadAllBytes(Out));
+        var path = Written(KnownPasswords.Step(new Settings(), Out, [pot]));
+        Assert.Equal("$HEX[ff00fe]\n", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void FileStaysReadableAsUtf8ByTheWordlistReaders()
+    {
+        var pot = Pot("a.potfile", "h1:$HEX[" + Convert.ToHexString("heslo\u20ac"u8.ToArray()) + "]", "h2:$HEX[c5beefbfbd]", "h3:$HEX[ffc3a9]",
+            "h4:$HEX[efbbbf61]", "h5:$HEX[6100 62]".Replace(" ", ""), "h6:plain");
+        var step = KnownPasswords.Step(new Settings(), Out, [pot]);
+        var path = Written(step);
+        Assert.True(Wordlists.HashcatCanReadDirectly(path));
+        var expected = KnownPasswords.Read([pot]);
+        var lines = File.ReadAllText(path).TrimEnd('\n').Split('\n');
+        Assert.Equal(expected.Count, lines.Length);
+        for (int i = 0; i < lines.Length; i++)
+            Assert.Equal(expected[i], RecoverKit.Core.Hashcat.PasswordConfirmation.PlainBytes(lines[i]));
+        Assert.Contains("heslo\u20ac", lines);
+    }
+
+    [Fact]
+    public void SameListSamePathChangedListNewPathAndOldKept()
+    {
+        var a = Written(KnownPasswords.Step(new Settings(), Out, [Pot("a.potfile", "h:one")]));
+        Assert.Equal(a, Written(KnownPasswords.Step(new Settings(), Out, [Pot("a.potfile", "h:one")])));
+        var b = Written(KnownPasswords.Step(new Settings(), Out, [Pot("a.potfile", "h:one", "h2:two")]));
+        Assert.NotEqual(a, b);
+        Assert.True(File.Exists(a));
+        Assert.True(File.Exists(b));
+        Assert.Matches(@"^known-passwords-[0-9a-f]{16}\.txt$", Path.GetFileName(a));
     }
 
     [Fact]
@@ -95,30 +125,43 @@ public sealed class KnownPasswordsTests : IDisposable
         var pot = Pot("a.potfile", "h1:one", "h2:two", "h3:three");
         var step = KnownPasswords.Step(new Settings(), Out, [pot])!;
         Assert.Equal("Passwords found earlier (3)", step.Describe());
-        Assert.Equal(Out, step.Dictionaries[0]);
+        Assert.Equal(Out, Path.GetDirectoryName(step.Dictionaries[0]));
+        Assert.True(File.Exists(step.Dictionaries[0]));
         Assert.Equal(AttackKind.Dictionary, step.Kind);
         Assert.Equal(RulesPreset.AsIs, step.Rules);
     }
 
     [Fact]
-    public void NullStepRemovesExistingFile()
+    public void NullStepRemovesExistingFiles()
     {
-        File.WriteAllText(Out, "old\n");
+        var old = Path.Combine(Out, "known-passwords.txt");
+        var named = Path.Combine(Out, "known-passwords-0123456789abcdef.txt");
+        File.WriteAllText(old, "old\n");
+        File.WriteAllText(named, "old\n");
         Assert.Null(KnownPasswords.Step(new Settings { DontUsePasswordCache = true }, Out, [Pot("a.potfile", "h:one")]));
-        Assert.False(File.Exists(Out));
-        File.WriteAllText(Out, "old\n");
+        Assert.False(File.Exists(old));
+        Assert.False(File.Exists(named));
+        File.WriteAllText(old, "old\n");
         Assert.Null(KnownPasswords.Step(new Settings(), Out, [Pot("b.potfile")]));
-        Assert.False(File.Exists(Out));
+        Assert.False(File.Exists(old));
     }
 
     [Fact]
-    public void DeleteIgnoresMissingFile() => KnownPasswords.Delete(new Settings());
+    public void DeleteRemovesAllListsAndIgnoresMissingDir()
+    {
+        File.WriteAllText(Path.Combine(Out, "known-passwords.txt"), "x\n");
+        File.WriteAllText(Path.Combine(Out, "known-passwords-0123456789abcdef.txt"), "x\n");
+        File.WriteAllText(Path.Combine(Out, "other.txt"), "x\n");
+        KnownPasswords.Delete(Out);
+        Assert.Equal(["other.txt"], Directory.GetFiles(Out).Select(Path.GetFileName));
+        KnownPasswords.Delete(Path.Combine(_dir, "missing"));
+    }
 
     [Fact]
     public void FileIsUserOnlyOnUnix()
     {
         if (OperatingSystem.IsWindows()) return;
-        KnownPasswords.Step(new Settings(), Out, [Pot("a.potfile", "h:one")]);
-        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Out));
+        var path = Written(KnownPasswords.Step(new Settings(), Out, [Pot("a.potfile", "h:one")]));
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
     }
 }
