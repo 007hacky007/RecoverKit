@@ -1121,7 +1121,12 @@ public sealed partial class MainWindow : Window
         try { ok = await w.ShowDialog<bool>(this) && w.Steps.Count > 0; }
         finally { _busyDialog = false; }
         DebugLog.Info(ok ? $"Wizard finished with {w.Steps.Count} step(s): " + string.Join(" | ", w.Steps.Select(s => s.Describe())) : "Wizard cancelled");
-        if (ok) await RunAsync(w.Steps, null, w.ScenarioName is { } sn ? "Scenario: " + sn : null);
+        if (ok)
+        {
+            var steps = w.Steps.ToList();
+            if (KnownPasswords.Step(_settings) is { } known) steps.Insert(0, known);
+            await RunAsync(steps, null, w.ScenarioName is { } sn ? "Scenario: " + sn : null);
+        }
     }
 
     private List<Scenario> LoadScenarios()

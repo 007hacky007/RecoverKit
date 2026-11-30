@@ -48,6 +48,9 @@ public sealed class AttackSpec
     public int SkipLongerThan { get; set; }
     public DictionaryKernelPass? DictionaryKernel { get; set; }
 
+    /// <summary>Optional display name; replaces the generated description when set.</summary>
+    public string? Label { get; set; }
+
     public AttackSpec Clone()
     {
         var c = (AttackSpec)MemberwiseClone();
@@ -58,6 +61,7 @@ public sealed class AttackSpec
 
     public string Describe()
     {
+        if (!string.IsNullOrEmpty(Label)) return Label;
         switch (Kind)
         {
             case AttackKind.BruteForce:
