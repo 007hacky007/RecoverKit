@@ -7,7 +7,10 @@ namespace RecoverKit.Core.Attacks;
 /// <summary>Passwords recovered earlier (potfile and volume password cache), tried first as a dictionary step.</summary>
 public static class KnownPasswords
 {
-    /// <summary>The plain of every line (text after the last ':'), deduplicated by bytes, first-seen order.</summary>
+    /// <summary>
+    /// The plain of every line (text after the last ':', then after each earlier ':' as extra candidates), deduplicated
+    /// by bytes, first-seen order.
+    /// </summary>
     public static IReadOnlyList<byte[]> Read(IEnumerable<string> potfiles)
     {
         var result = new List<byte[]>();
@@ -21,13 +24,19 @@ public static class KnownPasswords
                 lines = File.ReadAllLines(file, new UTF8Encoding(false));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
-            foreach (var line in lines)
+            foreach (var raw in lines)
             {
-                string plain = line[(line.LastIndexOf(':') + 1)..].TrimEnd('\r');
-                if (plain.Length == 0) continue;
-                var bytes = PasswordConfirmation.PlainBytes(plain);
-                if (bytes.Length == 0) continue;
-                if (seen.Add(Convert.ToHexString(bytes))) result.Add(bytes);
+                string line = raw.TrimEnd('\r');
+                // The text after the last ':' is the plain of a hashcat line; a plain written raw by older versions
+                // of the CPU engine may itself contain ':', so the text after every earlier ':' is tried too.
+                for (int colon = line.LastIndexOf(':'); colon >= 0; colon = colon == 0 ? -1 : line.LastIndexOf(':', colon - 1))
+                {
+                    string plain = line[(colon + 1)..];
+                    if (plain.Length == 0) continue;
+                    var bytes = PasswordConfirmation.PlainBytes(plain);
+                    if (bytes.Length == 0) continue;
+                    if (seen.Add(Convert.ToHexString(bytes))) result.Add(bytes);
+                }
             }
         }
         return result;

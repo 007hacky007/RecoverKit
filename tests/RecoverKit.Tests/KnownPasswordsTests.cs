@@ -23,12 +23,25 @@ public sealed class KnownPasswordsTests : IDisposable
     private string Written(AttackSpec? step) => step!.Dictionaries[0]!;
 
     [Fact]
-    public void PlainAfterLastColonAndHexDecoded()
+    public void PlainAfterEachColonAndHexDecoded()
     {
         var pot = Pot("a.potfile", "hash:with:colons:secret", "h2:$HEX[613a62]", "h3:$HEX[ff00fe]");
         var list = KnownPasswords.Read([pot]);
-        Assert.Equal(["secret", "a:b"], list.Take(2).Select(Encoding.UTF8.GetString));
-        Assert.Equal(new byte[] { 0xff, 0x00, 0xfe }, list[2]);
+        Assert.Equal(["secret", "colons:secret", "with:colons:secret", "a:b"], list.Take(4).Select(Encoding.UTF8.GetString));
+        Assert.Equal(new byte[] { 0xff, 0x00, 0xfe }, list[4]);
+        Assert.Equal(5, list.Count);
+    }
+
+    [Fact]
+    public void RawPasswordWithColonsIsACandidate()
+    {
+        // Lines written raw by older versions of the CPU engine: "hash:a:b" holds the password "a:b".
+        var pot = Pot("a.potfile", "$pdf$5*6*256:a:b", "$pdf$x:pass:word", "h:$HEX[61]");
+        var list = KnownPasswords.Read([pot]).Select(Encoding.Latin1.GetString).ToList();
+        Assert.Contains("a:b", list);
+        Assert.Contains("pass:word", list);
+        Assert.Contains("a", list);
+        Assert.Equal(list.Count, list.Distinct().Count());
     }
 
     [Fact]
@@ -163,5 +176,19 @@ public sealed class KnownPasswordsTests : IDisposable
         if (OperatingSystem.IsWindows()) return;
         var path = Written(KnownPasswords.Step(new Settings(), Out, [Pot("a.potfile", "h:one")]));
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+    }
+    [Fact]
+    public void CpuEngineWritesColonPasswordsHexEncoded()
+    {
+        Assert.Equal("$HEX[613a62]", RecoverKit.Core.Native.NativeRunner.PotfilePlain("a:b"u8.ToArray()));
+        Assert.Equal("plain!", RecoverKit.Core.Native.NativeRunner.PotfilePlain("plain!"u8.ToArray()));
+        Assert.Equal("$HEX[610a]", RecoverKit.Core.Native.NativeRunner.PotfilePlain("a\n"u8.ToArray()));
+        // Every reader of the cache line gets the password back.
+        const string hash = "$pdf$5*6*256*-1028*1*16*00";
+        var pot = Pot("own.potfile", hash + ":" + RecoverKit.Core.Native.NativeRunner.PotfilePlain("a:b"u8.ToArray()));
+        var own = RecoverKit.Core.Hashcat.PasswordConfirmation.OwnEntries(pot, hash);
+        Assert.Equal("a:b"u8.ToArray(), RecoverKit.Core.Hashcat.PasswordConfirmation.PlainBytes(own.Single()));
+        Assert.Equal("a:b", RecoverKit.Core.Hashcat.HashcatTool.DecodePlain(own.Single()));
+        Assert.Equal(["a:b"], KnownPasswords.Read([pot]).Select(Encoding.UTF8.GetString));
     }
 }
