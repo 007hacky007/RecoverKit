@@ -5,6 +5,10 @@ All notable changes to RecoverKit. Downloads are on the
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-11-30
+
+**Windows 11 users:** if RecoverKit or hashcat does not start, check Smart App Control (Windows Security > App & browser control > Smart App Control settings). It blocks unsigned programs such as RecoverKit and hashcat without a "Run anyway" option, and turning antivirus protection off does not change that. RecoverKit and its installer now detect it and say so.
+
 ### Added
 - Folder mode: File > Open Folder... (or drop a folder) scans subfolders, lists files with their
   state and runs one attack choice (automatic, a named scenario or custom steps) over all of them,
@@ -434,6 +438,7 @@ First release, for Windows.
 - Guaranteed 40-bit key search for Office 97-2003 and early PDF files.
 - Benchmark with an HTML report, word list and Wi-Fi table generators, and update checks on request.
 
+[1.10.0]: https://github.com/007hacky007/RecoverKit/releases/tag/v1.10.0
 [1.9.1]: https://github.com/007hacky007/RecoverKit/releases/tag/v1.9.1
 [1.8.0]: https://github.com/007hacky007/RecoverKit/releases/tag/v1.8.0
 [1.7.2]: https://github.com/007hacky007/RecoverKit/releases/tag/v1.7.2
