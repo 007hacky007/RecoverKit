@@ -191,4 +191,37 @@ public sealed class KnownPasswordsTests : IDisposable
         Assert.Equal("a:b", RecoverKit.Core.Hashcat.HashcatTool.DecodePlain(own.Single()));
         Assert.Equal(["a:b"], KnownPasswords.Read([pot]).Select(Encoding.UTF8.GetString));
     }
+    [Fact]
+    public void StaleTemporaryAndTruncatedFilesAreNotUsed()
+    {
+        var pot = Pot("a.potfile", "h1:one", "h2:two");
+        var path = Written(KnownPasswords.Step(new Settings(), Out, [pot]));
+        File.Delete(path);
+        string stem = Path.GetFileNameWithoutExtension(path);
+        File.WriteAllText(Path.Combine(Out, stem + ".0123456789abcdef0123456789abcdef.tmp.txt"), "o");
+        File.WriteAllText(path + ".tmp", "o");
+        Assert.Equal(path, Written(KnownPasswords.Step(new Settings(), Out, [pot])));
+        Assert.Equal("one\ntwo\n", File.ReadAllText(path));
+        File.WriteAllText(path, "one\n");
+        Assert.Equal(path, Written(KnownPasswords.Step(new Settings(), Out, [pot])));
+        Assert.Equal("one\ntwo\n", File.ReadAllText(path));
+        KnownPasswords.Delete(Out);
+        Assert.Empty(Directory.GetFiles(Out, "known-passwords*.txt"));
+    }
+
+    [Fact]
+    public void FailedWriteLeavesNoFile()
+    {
+        var pot = Pot("a.potfile", "h1:one", "h2:two");
+        var step = KnownPasswords.Step(new Settings(), Out, [pot], f =>
+        {
+            f.SetLength(2);
+            throw new IOException("disk full");
+        });
+        Assert.Null(step);
+        Assert.Empty(Directory.GetFiles(Out));
+        var path = Written(KnownPasswords.Step(new Settings(), Out, [pot]));
+        Assert.Equal("one\ntwo\n", File.ReadAllText(path));
+        Assert.Single(Directory.GetFiles(Out));
+    }
 }
