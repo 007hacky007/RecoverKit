@@ -5,7 +5,22 @@ All notable changes to RecoverKit. Downloads are on the
 
 ## [Unreleased]
 
+### Added
+- Folder mode: File > Open Folder... (or drop a folder) scans subfolders, lists files with their
+  state and runs one attack choice (automatic, a named scenario or custom steps) over all of them,
+  one by one without prompts. Stop saves the queue and reopening the folder offers to continue. A
+  setup problem that would hit every file, or the same error on two files in a row, pauses the run.
+- Every new attack first tries all passwords RecoverKit has already found ("Passwords found
+  earlier"), unless "Don't use password cache" is set.
+- Attack history: every run is recorded in a local database (`history.db` in the data folder),
+  including the password when found (plain text, like the password cache). Browse it in
+  Tools > History...; Preferences > Other has "Keep attack history" and "Delete history...".
+  Opening a file with history shows a "Tried before" link.
+
 ### Fixed
+- The "Trying" field showed "stdin" instead of the dictionary for some dictionary attacks.
+- hashcat 8's "No OpenCL, Metal, HIP or CUDA compatible platform" error is now recognized and opens
+  the Dependencies page where available.
 - When Windows Smart App Control blocks hashcat, RecoverKit now says so and explains how to turn it
   off, instead of blaming antivirus software and offering a Repair that cannot help. Other Windows
   application control policies that block hashcat are reported the same way.

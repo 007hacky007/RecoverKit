@@ -117,6 +117,15 @@ More things it does:
 
 - **Pause and continue later.** Stop an attack and pick it up where it left off, even after a
   restart. Passwords it has already found are remembered.
+- **Whole folders.** File > Open Folder... (or drop a folder) lists every file inside it with its
+  state. Pick one attack for all of them and RecoverKit runs the files one by one. Stop saves the
+  queue, and opening the folder again offers to continue. A problem that would hit every file
+  pauses the run instead of marking files failed.
+- **Passwords found earlier go first.** Every new attack first tries the passwords RecoverKit has
+  already found (not when "Don't use password cache" is on).
+- **Attack history.** Tools > History... lists every run with its steps, speed and result, and the
+  password when found. Search it, copy, show the file or delete runs. Turn it off or clear it in
+  Preferences > Other. Opening a file you tried before shows a "Tried before" link.
 - **Smart word lists.** Built-in English word lists, your own lists, and variations such as
   `Password1`, `PASSWORD` or `drowssap`. A rules editor shows a preview of the variations.
 - **Wordlist library.** Browse about 1,700 password lists from weakpass.com, compare their size,

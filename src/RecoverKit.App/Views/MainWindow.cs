@@ -577,6 +577,7 @@ public sealed partial class MainWindow : Window
         "  • User-defined mutation rules for dictionaries and multi-word combinations",
         "  • Unicode, UTF-8 and ANSI dictionaries",
         "  • Interrupted attacks can be continued later; recovered passwords are cached",
+        "  • Whole folders in one run (File > Open Folder), and a history of every attack (Tools > History)",
         "  • After a successful attack the document can be decrypted (MS Office)",
         "  • Remove Word editing / write restrictions and OpenDocument text section protection instantly",
     });
