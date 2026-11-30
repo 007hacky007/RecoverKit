@@ -1487,6 +1487,7 @@ public sealed partial class MainWindow : Window
             var lines = File.ReadAllLines(potfile);
             var keep = lines.Where(l => !hashes.Any(h => l.StartsWith(h, StringComparison.OrdinalIgnoreCase))).ToArray();
             File.WriteAllLines(potfile, keep);
+            KnownPasswords.Delete(_settings);
             DebugLog.Info($"Password cache: removed {lines.Length - keep.Length} entr(ies) for {t.FormatId}");
             Line($"Password cache cleared for this file ({lines.Length - keep.Length} entr{(lines.Length - keep.Length == 1 ? "y" : "ies")}).", Palette.DimBrush);
         }

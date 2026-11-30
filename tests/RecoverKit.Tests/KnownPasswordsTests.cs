@@ -46,13 +46,13 @@ public sealed class KnownPasswordsTests : IDisposable
     }
 
     [Fact]
-    public void SkipsPasswordsWithLineBreaks()
+    public void LineBreakPasswordsAreWrittenHexEncoded()
     {
         var pot = Pot("a.potfile", "h1:one", "h2:$HEX[610a62]", "h3:$HEX[610d62]", "h4:two");
         var step = KnownPasswords.Step(new Settings(), Out, [pot]);
         Assert.NotNull(step);
-        Assert.Equal("one\ntwo\n", File.ReadAllText(Out));
-        Assert.Equal("Passwords found earlier (2)", step!.Describe());
+        Assert.Equal("one\n$HEX[610a62]\n$HEX[610d62]\ntwo\n", File.ReadAllText(Out));
+        Assert.Equal("Passwords found earlier (4)", step!.Describe());
     }
 
     [Fact]
@@ -98,5 +98,27 @@ public sealed class KnownPasswordsTests : IDisposable
         Assert.Equal(Out, step.Dictionaries[0]);
         Assert.Equal(AttackKind.Dictionary, step.Kind);
         Assert.Equal(RulesPreset.AsIs, step.Rules);
+    }
+
+    [Fact]
+    public void NullStepRemovesExistingFile()
+    {
+        File.WriteAllText(Out, "old\n");
+        Assert.Null(KnownPasswords.Step(new Settings { DontUsePasswordCache = true }, Out, [Pot("a.potfile", "h:one")]));
+        Assert.False(File.Exists(Out));
+        File.WriteAllText(Out, "old\n");
+        Assert.Null(KnownPasswords.Step(new Settings(), Out, [Pot("b.potfile")]));
+        Assert.False(File.Exists(Out));
+    }
+
+    [Fact]
+    public void DeleteIgnoresMissingFile() => KnownPasswords.Delete(new Settings());
+
+    [Fact]
+    public void FileIsUserOnlyOnUnix()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        KnownPasswords.Step(new Settings(), Out, [Pot("a.potfile", "h:one")]);
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Out));
     }
 }

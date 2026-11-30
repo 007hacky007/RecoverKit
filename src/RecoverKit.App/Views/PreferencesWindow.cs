@@ -502,6 +502,7 @@ public sealed class PreferencesWindow : Window
             if (!await Msg.Ask(this, "Delete all cached recovered passwords?", Title)) return;
             try
             {
+                KnownPasswords.Delete(_s);
                 File.Delete(_s.PotfilePath);
                 foreach (var file in Directory.EnumerateFiles(_s.VolumePasswordCacheDir, "*.potfile")) File.Delete(file);
                 await Msg.Info(this, "Done!", Title);
