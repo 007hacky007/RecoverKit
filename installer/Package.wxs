@@ -27,6 +27,19 @@
     <!-- 64-bit only, matching the win-x64 build. -->
     <Launch Condition="VersionNT64" Message="RecoverKit requires 64-bit Windows." />
 
+    <!--
+      Smart App Control (Windows 11) blocks every unsigned program with no "Run anyway", RecoverKit.exe
+      included, so the installed app would never start and could not explain why. Stop here instead.
+      VerifiedAndReputablePolicyState: 0 off, 1 on, 2 evaluation (evaluation does not block). A raw
+      DWORD search returns "#<value>". Removing an installed copy stays possible.
+    -->
+    <Property Id="SMARTAPPCONTROLSTATE">
+      <RegistrySearch Id="SmartAppControlState" Root="HKLM" Key="SYSTEM\CurrentControlSet\Control\CI\Policy"
+                      Name="VerifiedAndReputablePolicyState" Type="raw" Bitness="always64" />
+    </Property>
+    <Launch Condition="Installed OR SMARTAPPCONTROLSTATE &lt;&gt; &quot;#1&quot;"
+            Message="Smart App Control blocks RecoverKit because it is not signed. Turn Smart App Control off in Windows Security &gt; App &amp; browser control &gt; Smart App Control settings, then run this installer again. Windows may not let you turn it back on without reinstalling." />
+
     <Icon Id="RecoverKitIcon" SourceFile="recoverkit.ico" />
     <Property Id="ARPPRODUCTICON" Value="RecoverKitIcon" />
     <Property Id="ARPHELPLINK" Value="https://github.com/007hacky007/RecoverKit" />

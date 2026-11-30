@@ -234,6 +234,19 @@ public class DependencyCheckTests
     }
 
     [Fact]
+    public void HashcatBlockedByWindowsPolicyOffersNoRepair()
+    {
+        // A timed-out managed copy would normally offer Repair, but no copy can start under the policy.
+        var h = Row(DependencyCheck.Evaluate(Win(null, f => f with
+        {
+            HashcatError = SmartAppControl.BlockedMessage, HashcatStartTimedOut = true, HashcatBlockedByPolicy = true,
+        })), DependencyId.Hashcat);
+        Assert.Equal(Light.Red, h.Light);
+        Assert.Equal(DependencyAction.None, h.Action);
+        Assert.Equal(SmartAppControl.BlockedMessage, h.Reason);
+    }
+
+    [Fact]
     public void BrokenPortableBundleOffersNothing()
     {
         var h = Row(DependencyCheck.Evaluate(Win(null, f => f with

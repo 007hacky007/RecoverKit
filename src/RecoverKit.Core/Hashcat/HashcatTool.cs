@@ -347,7 +347,8 @@ public sealed partial class HashcatTool
     /// "hacking tool").
     /// </summary>
     internal static string StartTimeoutMessage(string folder, TimeSpan timeout)
-        => $"hashcat did not start within {timeout.TotalSeconds:F0} s. Antivirus software may be scanning or blocking it: " +
+        => SmartAppControl.Current() == SmartAppControlState.On ? SmartAppControl.BlockedMessage
+         : $"hashcat did not start within {timeout.TotalSeconds:F0} s. Antivirus software may be scanning or blocking it: " +
            $"allow the folder {folder} in your antivirus (and restore hashcat from its quarantine if it is there), then click Check again.";
 
     internal static string DevicesTimeoutMessage(TimeSpan timeout)

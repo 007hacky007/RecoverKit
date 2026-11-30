@@ -214,6 +214,10 @@ quickest guesses.
 
 - Windows may show a SmartScreen warning the first time, because the program is not signed by a
   paid certificate. Click **More info > Run anyway**.
+- Windows 11 Smart App Control blocks RecoverKit and its hashcat, because they are not signed, and it
+  has no "Run anyway". To use RecoverKit, turn it off in **Windows Security > App & browser control >
+  Smart App Control settings**. On some Windows versions it cannot be turned back on without
+  reinstalling Windows. Antivirus settings play no part in this.
 - On a Mac the first start shows "RecoverKit Not Opened", because the app is not notarized by Apple.
   Click **Done**, then open **System Settings > Privacy & Security**, scroll down and click **Open
   Anyway**. This is needed only once. The first start can take a minute while macOS checks the app.
