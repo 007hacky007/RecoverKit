@@ -16,6 +16,7 @@ using RecoverKit.Core;
 using RecoverKit.Core.Attacks;
 using RecoverKit.Core.Dependencies;
 using RecoverKit.Core.Formats;
+using RecoverKit.Core.History;
 using RecoverKit.Core.Hashcat;
 
 namespace RecoverKit.App.Views;
@@ -30,6 +31,7 @@ public sealed partial class MainWindow : Window
     public static readonly string AppVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "1.0";
 
     private readonly Settings _settings = Settings.Load();
+    private readonly HistoryStore _history;
     private HashcatTool? _hashcat;
     private List<BackendDevice> _devices = new();
     private string _hashcatVersion = "";
@@ -84,6 +86,7 @@ public sealed partial class MainWindow : Window
 
     public MainWindow(string? fileToOpen)
     {
+        _history = new HistoryStore(_settings.HistoryPath);
         _pendingOpen = fileToOpen;
         Title = AppName;
         Icon = Icons.AppIcon();
@@ -1172,6 +1175,7 @@ public sealed partial class MainWindow : Window
         // The UI timer picks up the newest status (at most 8 times a second).
         session.Status += s => _latest = s;
         session.Thermal += e => Dispatcher.UIThread.Post(() => OnThermal(e));
+        var recorder = HistoryRecorder.Attach(session, _settings, _history, target, det.FilePath, folderMode: false, _devices);
 
         SessionResult result;
         var token = _cts.Token;
@@ -1195,6 +1199,7 @@ public sealed partial class MainWindow : Window
             SetRunning(false);
             _settings.Save();
         }
+        recorder?.Finish(result);
         if (_closeConfirmed) return;   // the window is closing; nothing more to show
         FinishLive(result);
         if (result.Passwords.Count > 0 && result.Outcome is SessionOutcome.Error or SessionOutcome.Stopped)
