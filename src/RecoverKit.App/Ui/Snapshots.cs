@@ -44,6 +44,11 @@ internal static class Snapshots
             await WordlistSnapshots.RunAsync(main, dir);
             Environment.Exit(0);
         }
+        if (Environment.GetEnvironmentVariable("RECOVERKIT_SNAPSHOT_ONLY") == "history")
+        {
+            await HistorySnapshotAsync(main, dir);
+            Environment.Exit(0);
+        }
         main.Width = 700;
         main.Height = 600;
         await Task.Delay(2500);   // hashcat detection
@@ -144,6 +149,47 @@ internal static class Snapshots
             await msg;
         }
         Environment.Exit(0);
+    }
+
+    /// <summary>The history window with a few made-up runs, in a private database next to the snapshots.</summary>
+    private static async Task HistorySnapshotAsync(MainWindow main, string dir)
+    {
+        string db = Path.Combine(dir, "history-preview.db");
+        File.Delete(db);
+        var store = new RecoverKit.Core.History.HistoryStore(db);
+        var now = DateTime.UtcNow;
+        const string settings = """{"Strategy":"GpuOnly","Workload":3,"OptimizedKernels":true,"HybridCpuGpu":true,"GpuPowerLimit":false,"Priority":"Normal","Devices":["Apple M2 Max"]}""";
+        void Add(string path, string format, DateTime started, TimeSpan? took, SessionOutcome? outcome, string? password, string? error,
+            params RecoverKit.Core.History.HistoryStep[] steps)
+        {
+            long id = store.BeginRun(new(0, "k-" + path, Path.GetFileName(path), path, format, started, null, null, null, false, null, null, settings, steps));
+            if (took is { } t) store.EndRun(id, outcome!.Value, error, password, null, started + t);
+        }
+        static RecoverKit.Core.History.HistoryStep Step(int i, string d, RecoverKit.Core.History.StepResult r, long tested, double seconds, string? reason = null)
+            => new(i, d, r, reason, tested, tested, seconds > 0 ? tested / seconds : 0, TimeSpan.FromSeconds(seconds));
+        var S = RecoverKit.Core.History.StepResult.Found;
+        var X = RecoverKit.Core.History.StepResult.Exhausted;
+        Add("/Users/example/Archives/old-backup.zip", "ZIP AES-256", now.AddDays(-9), TimeSpan.FromSeconds(1), SessionOutcome.Error, null, "hashcat exited with code 255.");
+        Add("/Users/example/Archives/backup.zip", "ZIP AES-256", now.AddDays(-2), TimeSpan.FromSeconds(11405), SessionOutcome.NotFound, null, null,
+            Step(0, "Passwords found earlier (42)", X, 42, 0.2), Step(1, "Dictionary rockyou.txt", X, 14_344_391, 170), Step(2, "Brute force 1-7 characters", X, 830_000_000, 11_200));
+        Add("/Users/example/Documents/Quarterly-report.docx", "MS Office 2007 document", now.AddDays(-1), TimeSpan.FromSeconds(600), SessionOutcome.Stopped, null, null,
+            Step(0, "Dictionary rockyou.txt", RecoverKit.Core.History.StepResult.Stopped, 25_080_000, 600));
+        Add("/Users/example/Documents/scan.pdf", "Adobe PDF 1.4 - 1.6 (Acrobat 5 - 8)", now.AddHours(-20), TimeSpan.FromSeconds(3), SessionOutcome.Found, "", null,
+            Step(0, "Passwords found earlier (42)", S, 1, 0.1));
+        Add("/Users/example/Documents/invoice.pdf", "PDF 1.7", now.AddHours(-5), TimeSpan.FromSeconds(134), SessionOutcome.Found, "Kaja1987", null,
+            Step(0, "Passwords found earlier (42)", X, 42, 0.1), Step(1, "Dictionary rockyou.txt", S, 14_300_000, 130),
+            Step(2, "Mask ?d?d?d?d", RecoverKit.Core.History.StepResult.Skipped, 0, 0, "Not needed"));
+        Add("/Users/example/Downloads/photos.7z", "7-Zip", now.AddMinutes(-30), null, null, null, null,
+            Step(0, "Dictionary rockyou.txt", RecoverKit.Core.History.StepResult.Running, 3_000_000, 60));
+        var w = new HistoryWindow(store, null, _ => Task.CompletedTask);
+        w.Show(main);
+        await w.DebugLoadAsync();
+        await Save(w, Path.Combine(dir, $"history-{Theme ?? "system"}.png"));
+        w.DebugSelect(1);
+        await Save(w, Path.Combine(dir, $"history-found-{Theme ?? "system"}.png"));
+        w.DebugSelect(4);
+        await Save(w, Path.Combine(dir, $"history-notfound-{Theme ?? "system"}.png"));
+        w.Close();
     }
 
     internal static async Task Save(Window w, string path)

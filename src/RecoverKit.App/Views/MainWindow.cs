@@ -32,6 +32,7 @@ public sealed partial class MainWindow : Window
 
     private readonly Settings _settings = Settings.Load();
     private readonly HistoryStore _history;
+    private HistoryWindow? _historyWindow;
     private HashcatTool? _hashcat;
     private List<BackendDevice> _devices = new();
     private string _hashcatVersion = "";
@@ -230,6 +231,7 @@ public sealed partial class MainWindow : Window
             Item(mac ? "Rules Editor" : "_Rules editor", () => _ = ShowRulesEditorAsync()),
             new NativeMenuItemSeparator(),
             Item(mac ? "Benchmark" : "_Benchmark", () => _ = ShowBenchmarkAsync()),
+            Item(mac ? "History..." : "_History...", () => ShowHistory(null)),
             new NativeMenuItemSeparator(),
             Item(mac ? "Dependencies..." : "_Dependencies...", () => _ = ShowDependenciesAsync(DepsTrigger.User), idleOnly: true),
         };
@@ -1025,8 +1027,36 @@ public sealed partial class MainWindow : Window
         }
         Line("File is password protected to open.", bold: true);
         if (det.Target.Notes is { } notes) Line(notes, Palette.DimBrush);
+        ShowTriedBefore(det.Target);
         SetRunning(false);
         return true;
+    }
+
+    /// <summary>"Tried before: N runs, last date, result. Show history" when the file has recorded runs.</summary>
+    private void ShowTriedBefore(HashTarget target)
+    {
+        if (!_settings.KeepHistory) return;
+        string key = SessionState.KeyFor(target);
+        IReadOnlyList<HistoryRun> runs;
+        try { runs = _history.Runs(fileKey: key); }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            DebugLog.Warn("Could not read the attack history: " + ex.Message);
+            return;
+        }
+        if (runs.Count == 0) return;
+        Write(HistoryText.TriedBeforeLine(runs) + " ", Palette.DimBrush);
+        WriteLink("Show history", () => ShowHistory(key));
+    }
+
+    /// <summary>Tools > History, or the history of one file (<paramref name="fileKey"/>).</summary>
+    private void ShowHistory(string? fileKey)
+    {
+        _historyWindow?.Close();
+        var w = new HistoryWindow(_history, fileKey, OpenFileAsync) { IsBusy = () => _cts is not null || _busyDialog };
+        w.Closed += (_, _) => { if (_historyWindow == w) _historyWindow = null; };
+        _historyWindow = w;
+        w.Show(this);
     }
 
 #if DEBUG
