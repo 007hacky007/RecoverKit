@@ -8,6 +8,9 @@ namespace RecoverKit.Core.Folder;
 
 public enum FolderItemState { Pending, Found, NotFound, Unlocked, Error, NotProtected, Unreadable }
 
+/// <summary>Whether a folder run pauses at the file just attacked, and why.</summary>
+public enum FolderPause { None, Environment, RepeatedError }
+
 /// <summary>One file of a folder run.</summary>
 public sealed class FolderItem
 {
@@ -30,6 +33,11 @@ public sealed class FolderQueue
     public List<AttackSpec>? CustomSteps { get; set; }
     public List<FolderItem> Items { get; set; } = new();
     public int Position { get; set; }
+    /// <summary>
+    /// The error that paused the run because two files in a row ended with it. When the run is continued, a file that
+    /// ends with this error again fails on its own instead of pausing the run once more.
+    /// </summary>
+    public string? PausedError { get; set; }
 
     public static string DefaultPath => System.IO.Path.Combine(Settings.AppDataDir, "folder-queue.json");
 
@@ -129,15 +137,18 @@ public sealed class FolderQueue
     }
 
     /// <summary>
-    /// Records the outcome of a file. Stopped and environment errors (which would hit every file) leave
-    /// it pending, and the run stays at it; any other outcome finishes it and moves past it.
+    /// Records the outcome of a file. A found password always finishes it as found, whatever the outcome. Otherwise
+    /// stopped and environment errors (which would hit every file) leave it pending, and the run stays at it; any other
+    /// outcome finishes it and moves past it.
     /// </summary>
     public void Complete(FolderItem item, SessionResult r)
     {
         int index = Items.IndexOf(item);
-        bool pending = r.Outcome == SessionOutcome.Stopped || r.Outcome == SessionOutcome.Error && IsEnvironmentError(r.Error);
+        bool found = r.Passwords.Count > 0;
+        bool pending = !found && (r.Outcome == SessionOutcome.Stopped || r.Outcome == SessionOutcome.Error && IsEnvironmentError(r.Error));
         switch (r.Outcome)
         {
+            case var _ when found:
             case SessionOutcome.Found or SessionOutcome.FoundInCache:
                 item.State = FolderItemState.Found; item.Message = null; break;
             case SessionOutcome.KeyRecovered:
@@ -150,6 +161,37 @@ public sealed class FolderQueue
                 item.State = FolderItemState.Pending; break;
         }
         if (index >= 0) Position = pending ? index : index + 1;
+    }
+
+    /// <summary>
+    /// Records the result of an attacked file and says whether the run pauses at it. <paramref name="previousError"/> is
+    /// the error of the file attacked just before in this run (null when it had none); <paramref name="startFailed"/> is
+    /// true when hashcat could not be started at all. An environment error or the same error twice in a row (except
+    /// <see cref="PausedError"/>, which the user chose to continue past) keeps the file pending and pauses the run.
+    /// A found password is always recorded.
+    /// </summary>
+    public FolderPause Record(FolderItem item, SessionResult r, string? previousError, bool startFailed = false)
+    {
+        bool environment = startFailed || r.Outcome == SessionOutcome.Error && IsEnvironmentError(r.Error);
+        if (r.Passwords.Count > 0)
+        {
+            Complete(item, r);
+            return environment ? FolderPause.Environment : FolderPause.None;
+        }
+        int index = Items.IndexOf(item);
+        if (environment)
+        {
+            if (index >= 0) Position = index;
+            return FolderPause.Environment;
+        }
+        if (r.Outcome == SessionOutcome.Error && IsRepeatedError(previousError, r.Error) && !IsRepeatedError(PausedError, r.Error))
+        {
+            PausedError = r.Error;
+            if (index >= 0) Position = index;
+            return FolderPause.RepeatedError;
+        }
+        Complete(item, r);
+        return FolderPause.None;
     }
 
     /// <summary>

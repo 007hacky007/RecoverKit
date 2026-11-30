@@ -262,4 +262,72 @@ public sealed class FolderQueueTests : IDisposable
         Assert.Equal('#', loaded.CustomSteps[1].MaskSymbol);
         Assert.Equal("words.txt", loaded.CustomSteps[0].Dictionaries[0]);
     }
+    [Theory]
+    [InlineData(SessionOutcome.Error)]
+    [InlineData(SessionOutcome.Stopped)]
+    [InlineData(SessionOutcome.NotFound)]
+    public void FoundPasswordWinsOverTheOutcome(SessionOutcome outcome)
+    {
+        var q = Queue(FolderItemState.Pending, FolderItemState.Pending);
+        q.Complete(q.Items[0], new SessionResult { Outcome = outcome, Error = outcome == SessionOutcome.Error ? "late failure" : null, Passwords = ["secret"] });
+        Assert.Equal(FolderItemState.Found, q.Items[0].State);
+        Assert.Null(q.Items[0].Message);
+        Assert.Equal(1, q.Position);
+        Assert.Same(q.Items[1], q.Next());
+    }
+
+    [Fact]
+    public void FoundPasswordWinsOverAnEnvironmentError()
+    {
+        var q = Queue(FolderItemState.Pending, FolderItemState.Pending);
+        var r = new SessionResult { Outcome = SessionOutcome.Error, Error = SmartAppControl.BlockedMessage, Passwords = ["secret"] };
+        Assert.Equal(FolderPause.Environment, q.Record(q.Items[0], r, null));
+        Assert.Equal(FolderItemState.Found, q.Items[0].State);
+        Assert.Same(q.Items[1], q.Next());
+        var repeated = new SessionResult { Outcome = SessionOutcome.Error, Error = "same", Passwords = ["secret"] };
+        Assert.Equal(FolderPause.None, q.Record(q.Items[1], repeated, "same"));
+        Assert.Equal(FolderItemState.Found, q.Items[1].State);
+    }
+
+    [Fact]
+    public void RecordPausesOnEnvironmentAndRepeatedErrors()
+    {
+        var q = Queue(FolderItemState.Pending, FolderItemState.Pending, FolderItemState.Pending);
+        q.Position = 0;
+        Assert.Equal(FolderPause.Environment, q.Record(q.Items[0], new SessionResult { Outcome = SessionOutcome.Error, Error = SmartAppControl.BlockedMessage }, null));
+        Assert.Equal(FolderPause.Environment, q.Record(q.Items[0], new SessionResult { Outcome = SessionOutcome.NotFound }, null, startFailed: true));
+        Assert.Equal(FolderItemState.Pending, q.Items[0].State);
+        Assert.Equal(FolderPause.None, q.Record(q.Items[0], new SessionResult { Outcome = SessionOutcome.Error, Error = "broken" }, null));
+        Assert.Equal(FolderItemState.Error, q.Items[0].State);
+        Assert.Null(q.PausedError);
+        Assert.Equal(FolderPause.RepeatedError, q.Record(q.Items[1], new SessionResult { Outcome = SessionOutcome.Error, Error = "broken" }, "broken"));
+        Assert.Equal(FolderItemState.Pending, q.Items[1].State);
+        Assert.Equal(1, q.Position);
+        Assert.Equal("broken", q.PausedError);
+    }
+
+    [Fact]
+    public void ContinuingAfterARepeatedErrorPauseDoesNotPauseAgainForIt()
+    {
+        var q = Queue(FolderItemState.Error, FolderItemState.Pending, FolderItemState.Pending, FolderItemState.Pending);
+        q.Position = 1;
+        Assert.Equal(FolderPause.RepeatedError, q.Record(q.Items[1], new SessionResult { Outcome = SessionOutcome.Error, Error = "broken" }, "broken"));
+        var path = Path.Combine(_dir, "folder-queue.json");
+        q.Save(path);
+        var loaded = FolderQueue.Load(path)!;
+        Assert.Equal("broken", loaded.PausedError);
+        // Continue: the run starts without a previous error; the paused file and the next with the same error fail on their own.
+        var paused = loaded.Next()!;
+        Assert.Equal("f1.zip", paused.Path);
+        Assert.Equal(FolderPause.None, loaded.Record(paused, new SessionResult { Outcome = SessionOutcome.Error, Error = "broken" }, null));
+        Assert.Equal(FolderItemState.Error, paused.State);
+        var next = loaded.Next()!;
+        Assert.Equal(FolderPause.None, loaded.Record(next, new SessionResult { Outcome = SessionOutcome.Error, Error = "broken\n" }, "broken"));
+        Assert.Equal(FolderItemState.Error, next.State);
+        // A different error repeated still pauses.
+        var last = loaded.Next()!;
+        Assert.Equal(FolderPause.RepeatedError, loaded.Record(last, new SessionResult { Outcome = SessionOutcome.Error, Error = "other" }, "other"));
+        Assert.Equal("other", loaded.PausedError);
+        Assert.Equal(FolderItemState.Pending, last.State);
+    }
 }

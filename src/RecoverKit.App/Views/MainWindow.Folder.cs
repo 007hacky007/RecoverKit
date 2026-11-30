@@ -242,6 +242,7 @@ public sealed partial class MainWindow
                 {
                     Log(LogKind.Error, $"{Path.GetFileName(item.Path)}: {det.Message ?? "nothing to attack."}");
                     queue.Complete(item, new SessionResult { Outcome = SessionOutcome.Error, Error = det.Message ?? "Nothing to attack." });
+                    previousError = null;
                     SaveFolderQueue(queue);
                     continue;
                 }
@@ -259,6 +260,7 @@ public sealed partial class MainWindow
                 {
                     Log(LogKind.Error, "No attack steps for this file.");
                     queue.Complete(item, new SessionResult { Outcome = SessionOutcome.Error, Error = "No attack steps for this file." });
+                    previousError = null;
                     SaveFolderQueue(queue);
                     continue;
                 }
@@ -267,6 +269,13 @@ public sealed partial class MainWindow
                 if (saved is not null && !resume) Log(LogKind.Info, "An interrupted attack of this file used other steps; starting the folder's steps.");
                 SessionResult result;
                 try { result = await RunAsync(resume ? saved!.Steps : steps, resume ? saved : null, FolderBadge(queue, target, scenarios), unattended: true); }
+                catch (OperationCanceledException) when (_folderStop || _closeConfirmed)
+                {
+                    // Stopped by the user while the attack was being set up: the file stays pending.
+                    SaveFolderQueue(queue);
+                    stopped = true;
+                    break;
+                }
                 catch (Exception ex) when (ex is not OutOfMemoryException)
                 {
                     // Single-file mode lets these reach the crash handler; a folder run pauses at the file instead.
@@ -281,11 +290,12 @@ public sealed partial class MainWindow
 
                 if (result.Passwords.Count > 0) _folderPasswords[item.Path] = result.Passwords[0];
                 lastError = result.Error;
-                environmentError = _runStartFailed || result.Outcome == SessionOutcome.Error && FolderQueue.IsEnvironmentError(result.Error);
-                // The same error on two files in a row is most likely the setup, not the files: keep this one pending.
-                repeated = !environmentError && result.Outcome == SessionOutcome.Error && FolderQueue.IsRepeatedError(previousError, result.Error);
+                // Environment errors and the same error on two files in a row (most likely the setup, not the files) keep
+                // this file pending and pause the run; a found password is always recorded.
+                var pause = queue.Record(item, result, previousError, _runStartFailed);
+                environmentError = pause == FolderPause.Environment;
+                repeated = pause == FolderPause.RepeatedError;
                 previousError = result.Outcome == SessionOutcome.Error ? result.Error : null;
-                if (!environmentError && !repeated) queue.Complete(item, result);
                 SaveFolderQueue(queue);
                 if (result.Outcome == SessionOutcome.Stopped || _folderStop || _closeConfirmed) { stopped = true; break; }
                 if (environmentError || repeated) break;
