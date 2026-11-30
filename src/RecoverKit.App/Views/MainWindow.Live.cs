@@ -289,7 +289,7 @@ public sealed partial class MainWindow
     }
 
     /// <summary>A short name for a scenario step.</summary>
-    internal static string ChipLabel(AttackSpec a) => a.Kind switch
+    internal static string ChipLabel(AttackSpec a) => a.Label ?? a.Kind switch
     {
         AttackKind.BruteForce => a.Mask.Length > 0 ? $"Brute-force {a.Mask}" : $"Brute-force, {a.MinLength}-{a.MaxLength} chars",
         AttackKind.Mask => "Mask " + a.HashcatMask,

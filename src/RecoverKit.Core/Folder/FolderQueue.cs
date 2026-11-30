@@ -159,8 +159,8 @@ public sealed class FolderQueue
     public static bool IsEnvironmentError(string? error)
     {
         if (string.IsNullOrEmpty(error)) return false;
-        return error.StartsWith(HashcatRunner.NoCpuDeviceMessage, StringComparison.Ordinal)
-            || error.Contains("No OpenCL, HIP or CUDA compatible platform", StringComparison.OrdinalIgnoreCase)
+        return HashcatRunner.IsNoCpuDeviceError(error)
+            || HashcatRunner.IsNoPlatformError(error)
             || error == SmartAppControl.BlockedMessage
             // HashcatTool.StartTimeoutMessage: "hashcat did not start within N s. ..."
             || error.StartsWith(HashcatTool.StartTimeoutPrefix, StringComparison.Ordinal)
@@ -168,6 +168,16 @@ public sealed class FolderQueue
             || error.Contains(SmartAppControl.PolicyBlockedFragment, StringComparison.Ordinal)
             // HashcatTool.DevicesTimeoutMessage: hashcat -I hung on a driver or OpenCL runtime.
             || error.Contains(HashcatTool.DevicesTimeoutFragment, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// True when two files attacked one after the other both ended with the same error text: probably a problem of
+    /// the setup, not of the files, so the run pauses instead of failing the remaining files.
+    /// </summary>
+    public static bool IsRepeatedError(string? previous, string? current)
+    {
+        if (string.IsNullOrWhiteSpace(previous) || string.IsNullOrWhiteSpace(current)) return false;
+        return string.Equals(previous.Trim(), current.Trim(), StringComparison.Ordinal);
     }
 
     public void Save(string path)

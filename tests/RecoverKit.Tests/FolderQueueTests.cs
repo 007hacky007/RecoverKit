@@ -181,6 +181,32 @@ public sealed class FolderQueueTests : IDisposable
     }
 
     [Fact]
+    public void Hashcat8AndMacDeviceErrorsAreEnvironmentErrors()
+    {
+        Assert.True(FolderQueue.IsEnvironmentError("ATTENTION! No OpenCL, Metal, HIP or CUDA compatible platform found."));
+        Assert.True(HashcatRunner.IsNoPlatformError("ATTENTION! No OpenCL, Metal, HIP or CUDA compatible platform found."));
+        Assert.True(HashcatRunner.IsNoPlatformError("No OpenCL, HIP or CUDA compatible platform found"));
+        Assert.False(HashcatRunner.IsNoPlatformError("No OpenCL devices left"));
+        Assert.False(HashcatRunner.IsNoPlatformError(null));
+        Assert.True(FolderQueue.IsEnvironmentError(HashcatRunner.NoCpuDeviceMacMessage + "\nhashcat could not complete the attack (exit code 255)."));
+        Assert.True(HashcatRunner.IsNoCpuDeviceError(HashcatRunner.NoCpuDeviceMacMessage));
+        Assert.False(HashcatRunner.IsNoCpuDeviceError("hashcat could not complete the attack (exit code 255)."));
+    }
+
+    [Fact]
+    public void SameErrorTwiceInARowIsRepeated()
+    {
+        const string error = "hashcat could not compile the attack kernel. Check the compute driver and compiler installation.";
+        Assert.True(FolderQueue.IsRepeatedError(error, error));
+        Assert.True(FolderQueue.IsRepeatedError(error + "\n", "  " + error));
+        Assert.False(FolderQueue.IsRepeatedError(null, error));
+        Assert.False(FolderQueue.IsRepeatedError(error, null));
+        Assert.False(FolderQueue.IsRepeatedError("", ""));
+        Assert.False(FolderQueue.IsRepeatedError(error, error.ToUpperInvariant()));
+        Assert.False(FolderQueue.IsRepeatedError("Cannot read file a.zip", "Cannot read file b.zip"));
+    }
+
+    [Fact]
     public void MissingFileIsFileErrorNotEnvironmentError()
     {
         Assert.False(FolderQueue.IsEnvironmentError("Could not find file 'C:\\x.zip'."));

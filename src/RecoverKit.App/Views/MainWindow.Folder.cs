@@ -212,11 +212,13 @@ public sealed partial class MainWindow
             Log(LogKind.Warning, $"Scenario \"{queue.Choice}\" no longer exists; using each file's default scenario.");
         SaveFolderQueue(queue);
 
-        bool environmentError = false, stopped = false;
+        bool environmentError = false, stopped = false, repeated = false, failed = false;
         string? lastError = null;
-        var power = await PowerLimitGate.StartAsync(_settings, _devices, r => PowerLimitWindow.AskAsync(this, r), (k, m) => Log(k, m), CancellationToken.None);
+        string? previousError = null;   // error of the previous attacked file, when it ended with one
+        (PowerLimitSession? Session, bool Cancelled) power = (null, false);
         try
         {
+            power = await PowerLimitGate.StartAsync(_settings, _devices, r => PowerLimitWindow.AskAsync(this, r), (k, m) => Log(k, m), CancellationToken.None);
             if (power.Cancelled)
             {
                 Log(LogKind.Warning, "Folder run cancelled.");
@@ -271,19 +273,22 @@ public sealed partial class MainWindow
                     DebugLog.Error("Folder run: attack failed", ex);
                     Log(LogKind.Error, "The attack failed: " + ex.Message);
                     lastError = ex.Message;
-                    environmentError = true;
+                    environmentError = _runStartFailed || FolderQueue.IsEnvironmentError(ex.Message);
+                    failed = !environmentError;
                     SaveFolderQueue(queue);
                     break;
                 }
 
-                if (result.Outcome is SessionOutcome.Found or SessionOutcome.FoundInCache && result.Passwords.Count > 0)
-                    _folderPasswords[item.Path] = result.Passwords[0];
+                if (result.Passwords.Count > 0) _folderPasswords[item.Path] = result.Passwords[0];
                 lastError = result.Error;
                 environmentError = _runStartFailed || result.Outcome == SessionOutcome.Error && FolderQueue.IsEnvironmentError(result.Error);
-                if (!environmentError) queue.Complete(item, result);
+                // The same error on two files in a row is most likely the setup, not the files: keep this one pending.
+                repeated = !environmentError && result.Outcome == SessionOutcome.Error && FolderQueue.IsRepeatedError(previousError, result.Error);
+                previousError = result.Outcome == SessionOutcome.Error ? result.Error : null;
+                if (!environmentError && !repeated) queue.Complete(item, result);
                 SaveFolderQueue(queue);
                 if (result.Outcome == SessionOutcome.Stopped || _folderStop || _closeConfirmed) { stopped = true; break; }
-                if (environmentError) break;
+                if (environmentError || repeated) break;
                 SetRunning(true);
                 UpdateFolderStrip();
             }
@@ -316,10 +321,22 @@ public sealed partial class MainWindow
             Log(LogKind.Warning, $"Folder run paused: this error would stop every file. {Path.GetFileName(_folderCurrent?.Path)} stays in the queue " +
                                  "(open the same folder again to continue).");
             // Like single-file mode: no device or platform asks for the CPU runtime; hashcat not starting for hashcat.
-            bool cpu = lastError?.StartsWith(HashcatRunner.NoCpuDeviceMessage, StringComparison.Ordinal) == true
-                       || lastError?.Contains("No OpenCL, HIP or CUDA compatible platform", StringComparison.OrdinalIgnoreCase) == true;
-            var trigger = cpu && !_runStartFailed ? DepsTrigger.NeedCpu : DepsTrigger.NeedHashcat;
-            Dispatcher.UIThread.Post(() => _ = ShowDependenciesAsync(trigger));
+            bool cpu = !_runStartFailed && (HashcatRunner.IsNoCpuDeviceError(lastError) || HashcatRunner.IsNoPlatformError(lastError));
+            // The CPU runtime row exists only where RecoverKit can install it (Windows), as in single-file mode.
+            if (!cpu) Dispatcher.UIThread.Post(() => _ = ShowDependenciesAsync(DepsTrigger.NeedHashcat));
+            else if (CpuRuntime.IsSupportedPlatform) Dispatcher.UIThread.Post(() => _ = ShowDependenciesAsync(DepsTrigger.NeedCpu));
+        }
+        else if (repeated)
+        {
+            Line();
+            Log(LogKind.Warning, "Folder run paused: the same error happened on two files in a row, so it is probably not about the files. " +
+                                 "Fix it and open the folder again to continue.");
+        }
+        else if (failed)
+        {
+            Line();
+            Log(LogKind.Warning, $"Folder run paused after an unexpected error. {Path.GetFileName(_folderCurrent?.Path)} stays in the queue " +
+                                 "(open the same folder again to continue).");
         }
         else if (stopped)
         {
@@ -358,7 +375,9 @@ public sealed partial class MainWindow
                     }
                     break;
                 case FolderItemState.NotFound: Line(name + "not found", Palette.DimBrush); break;
-                case FolderItemState.Unlocked: Line(name + "unlocked, decrypted copy: " + item.Message, Palette.DimBrush); break;
+                case FolderItemState.Unlocked:
+                    Line(name + (item.Message is { Length: > 0 } copy ? "unlocked, decrypted copy: " + copy : "key recovered"), Palette.DimBrush);
+                    break;
                 case FolderItemState.Error: Line(name + "error, " + item.Message, Palette.ErrorBrush); break;
             }
         }

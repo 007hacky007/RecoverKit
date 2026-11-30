@@ -58,7 +58,7 @@ public sealed class RunResult
 /// optionally feeds candidates through stdin, and stops it gracefully
 /// (Ctrl+C on Windows, SIGINT elsewhere) so the .restore file stays usable.
 /// </summary>
-public sealed class HashcatRunner(HashcatTool tool)
+public sealed partial class HashcatRunner(HashcatTool tool)
 {
     public event Action<HashcatStatus>? StatusReceived;
     public event Action<string>? OutputLine;
@@ -355,6 +355,24 @@ public sealed class HashcatRunner(HashcatTool tool)
         "\"CPU only\" is selected, but hashcat has no processor (CPU) device: it needs a CPU OpenCL runtime for that. " +
         "Install it with Tools > Dependencies, or choose a GPU strategy in Preferences. " +
         "The built-in CPU engine still runs ZIP, Office 97-2003, PDF and RAR 3.x without it.";
+
+    /// <summary>Start of the error text when "CPU only" is chosen on a Mac, where hashcat sees only the GPU.</summary>
+    public const string NoCpuDeviceMacMessage =
+        "hashcat has no processor (CPU) device on this computer: Apple Silicon Macs expose only the GPU to hashcat. " +
+        "Choose a GPU strategy in Preferences (the built-in CPU engine still runs the formats it supports).";
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"No OpenCL,.* compatible platform", System.Text.RegularExpressions.RegexOptions.IgnoreCase)]
+    private static partial System.Text.RegularExpressions.Regex NoPlatformRegex();
+
+    /// <summary>
+    /// hashcat found no compute platform ("No OpenCL, HIP or CUDA compatible platform", hashcat 8: "No OpenCL, Metal,
+    /// HIP or CUDA compatible platform") in <paramref name="error"/>.
+    /// </summary>
+    public static bool IsNoPlatformError(string? error) => error is not null && NoPlatformRegex().IsMatch(error);
+
+    /// <summary>"CPU only" without a processor device (<see cref="NoCpuDeviceMessage"/>, <see cref="NoCpuDeviceMacMessage"/>).</summary>
+    public static bool IsNoCpuDeviceError(string? error)
+        => error is not null && (error.StartsWith(NoCpuDeviceMessage, StringComparison.Ordinal) || error.StartsWith(NoCpuDeviceMacMessage, StringComparison.Ordinal));
 
     public static bool NoCpuDevice(Settings s, IReadOnlyList<BackendDevice>? known)
         => s.Strategy == DeviceStrategy.CpuOnly && known is { Count: > 0 } &&
@@ -814,8 +832,7 @@ public sealed class HashcatRunner(HashcatTool tool)
         string? error = outcome == RunOutcome.Error ? HashcatOutput.FailureMessage(tail, code) : null;
         if (outcome == RunOutcome.Error && NoCpuDevice(r.Settings, KnownDevices))
             error = (OperatingSystem.IsMacOS()
-                ? "hashcat has no processor (CPU) device on this computer: Apple Silicon Macs expose only the GPU to hashcat. " +
-                  "Choose a GPU strategy in Preferences (the built-in CPU engine still runs the formats it supports).\n"
+                ? NoCpuDeviceMacMessage + "\n"
                 : NoCpuDeviceMessage + "\n") + error;
         // hashcat refuses some modes on Apple GPUs (hashcat 7 did so for 17200 PKZIP: no goto in Metal, OpenCL compiler hang).
         else if (outcome == RunOutcome.Error && IsGpuRefusal(error, r.Mode))

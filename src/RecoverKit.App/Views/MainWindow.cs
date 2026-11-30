@@ -1236,6 +1236,10 @@ public sealed partial class MainWindow : Window
             result = new SessionResult { Outcome = SessionOutcome.Error, Error = ex.Message };
             _runStartFailed = ex is System.ComponentModel.Win32Exception || SmartAppControl.IsPolicyBlock(ex);
         }
+        catch (Exception ex) when (ex is not OutOfMemoryException && FinishRecorder(recorder, ex))
+        {
+            throw;   // never reached: the filter closes the history row and lets the exception go on
+        }
         finally
         {
             Platform.KeepAwake(false);
@@ -1332,12 +1336,18 @@ public sealed partial class MainWindow : Window
                 Execute(_settings.ExecuteOnFail);
                 // The CPU runtime row exists only where RecoverKit can install it (Windows).
                 if (!unattended && CpuRuntime.IsSupportedPlatform
-                    && (result.Error?.StartsWith(HashcatRunner.NoCpuDeviceMessage, StringComparison.Ordinal) == true
-                        || result.Error?.Contains("No OpenCL, HIP or CUDA compatible platform", StringComparison.OrdinalIgnoreCase) == true))
+                    && (HashcatRunner.IsNoCpuDeviceError(result.Error) || HashcatRunner.IsNoPlatformError(result.Error)))
                     Dispatcher.UIThread.Post(() => _ = ShowDependenciesAsync(DepsTrigger.NeedCpu));
                 break;
         }
         return result;
+    }
+
+    /// <summary>Closes the history row of a run that ended with an unexpected exception; always false (an exception filter).</summary>
+    private static bool FinishRecorder(HistoryRecorder? recorder, Exception ex)
+    {
+        recorder?.Finish(new SessionResult { Outcome = SessionOutcome.Error, Error = ex.Message });
+        return false;
     }
 
     /// <summary>Shows a weak protection that can be undone right away: its password and a save link.</summary>
