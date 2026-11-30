@@ -139,7 +139,7 @@ public sealed class NativeRunner
             if (!s.DontUsePasswordCache) await PasswordConfirmation.AppendAsync(confirmedCache ?? s.PotfilePath, hashLine, pw);
             return HybridRunner.DictionaryPlain(pw);
         }
-        string plain = Printable(pw) ? Encoding.Latin1.GetString(pw) : PasswordConfirmation.HexPlain(pw);
+        string plain = PotfilePlain(pw);
         // A confirmed password goes to the request's cache as hash:$HEX[...] (see PasswordConfirmation).
         if (confirmedCache is not null)
         {
@@ -151,7 +151,13 @@ public sealed class NativeRunner
         return HashcatTool.DecodePlain(plain);
     }
 
-    private static bool Printable(byte[] pw) => pw.All(b => b is >= 0x20 and < 0x7f);
+    /// <summary>
+    /// The plaintext as written to the password cache: printable ASCII as is, anything else (':' included, which
+    /// would make the line ambiguous for readers that split at a colon) in hashcat's $HEX[...] form.
+    /// </summary>
+    internal static string PotfilePlain(byte[] pw) => Printable(pw) ? Encoding.Latin1.GetString(pw) : PasswordConfirmation.HexPlain(pw);
+
+    private static bool Printable(byte[] pw) => pw.All(b => b is >= 0x20 and < 0x7f and not (byte)':');
 
     private static void TryDelete(string f) { try { File.Delete(f); } catch (IOException) { } }
 

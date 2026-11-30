@@ -16,6 +16,7 @@ using RecoverKit.Core;
 using RecoverKit.Core.Attacks;
 using RecoverKit.Core.Dependencies;
 using RecoverKit.Core.Formats;
+using RecoverKit.Core.History;
 using RecoverKit.Core.Hashcat;
 
 namespace RecoverKit.App.Views;
@@ -30,6 +31,8 @@ public sealed partial class MainWindow : Window
     public static readonly string AppVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "1.0";
 
     private readonly Settings _settings = Settings.Load();
+    private readonly HistoryStore _history;
+    private HistoryWindow? _historyWindow;
     private HashcatTool? _hashcat;
     private List<BackendDevice> _devices = new();
     private string _hashcatVersion = "";
@@ -84,6 +87,7 @@ public sealed partial class MainWindow : Window
 
     public MainWindow(string? fileToOpen)
     {
+        _history = new HistoryStore(_settings.HistoryPath);
         _pendingOpen = fileToOpen;
         Title = AppName;
         Icon = Icons.AppIcon();
@@ -138,7 +142,8 @@ public sealed partial class MainWindow : Window
             var files = e.DataTransfer.TryGetFiles()?.Select(f => f.TryGetLocalPath()).OfType<string>().ToArray() ?? [];
             if (files.Length == 0) return;
             if (files.Length > 1) { await Warn("Cannot process multiple files at once, please drop only one at a time."); return; }
-            await OpenFileAsync(files[0]);
+            if (Directory.Exists(files[0])) await OpenFolderAsync(files[0]);
+            else await OpenFileAsync(files[0]);
         });
 
         Opened += async (_, _) =>
@@ -154,6 +159,11 @@ public sealed partial class MainWindow : Window
                 var diagnostics = new DetailedBenchmarkWindow(_hashcat, _settings, _devices);
                 diagnostics.Show(this);
                 await diagnostics.DebugRunAsync(reportDirectory, Environment.GetEnvironmentVariable("RECOVERKIT_DETAILED_SECTIONS"));
+                Environment.Exit(0);
+            }
+            if (Environment.GetEnvironmentVariable("RECOVERKIT_FOLDER_TEST") is { Length: > 0 } testFolder)
+            {
+                await DebugFolderRunAsync(testFolder);
                 Environment.Exit(0);
             }
 #endif
@@ -209,6 +219,7 @@ public sealed partial class MainWindow : Window
         {
             Item(mac ? "Open..." : "_Open...", OpenDialog, new KeyGesture(Key.O, Platform.Cmd), idleOnly: true),
             Item(mac ? "Open As..." : "Open _As...", OpenAsDialog, idleOnly: true),
+            Item(mac ? "Open Folder..." : "Open _Folder...", OpenFolderDialog, idleOnly: true),
             new NativeMenuItemSeparator(),
             Item(mac ? "WPA-PMK Generator..." : "_WPA-PMK Generator", () => _ = RunGeneratorAsync(WizardMode.PmkGenerator), idleOnly: true),
             Item(mac ? "Dictionary Generator..." : "_Dictionary Generator", () => _ = RunGeneratorAsync(WizardMode.DictionaryGenerator), idleOnly: true),
@@ -227,6 +238,7 @@ public sealed partial class MainWindow : Window
             Item(mac ? "Rules Editor" : "_Rules editor", () => _ = ShowRulesEditorAsync()),
             new NativeMenuItemSeparator(),
             Item(mac ? "Benchmark" : "_Benchmark", () => _ = ShowBenchmarkAsync()),
+            Item(mac ? "History..." : "_History...", () => ShowHistory(null)),
             new NativeMenuItemSeparator(),
             Item(mac ? "Dependencies..." : "_Dependencies...", () => _ = ShowDependenciesAsync(DepsTrigger.User), idleOnly: true),
         };
@@ -387,6 +399,7 @@ public sealed partial class MainWindow : Window
         _filePane.Children.Add(_infoScroll);
 
         BuildLive();
+        BuildFolderStrip();
 
         _dropLayer = new Border { Background = Palette.PaneBrush, Child = _dropZone };
         _depsLayer = new Border { Background = Palette.PaneBrush, IsVisible = false };
@@ -564,6 +577,7 @@ public sealed partial class MainWindow : Window
         "  • User-defined mutation rules for dictionaries and multi-word combinations",
         "  • Unicode, UTF-8 and ANSI dictionaries",
         "  • Interrupted attacks can be continued later; recovered passwords are cached",
+        "  • Whole folders in one run (File > Open Folder), and a history of every attack (Tools > History)",
         "  • After a successful attack the document can be decrypted (MS Office)",
         "  • Remove Word editing / write restrictions and OpenDocument text section protection instantly",
     });
@@ -860,6 +874,7 @@ public sealed partial class MainWindow : Window
         SetRunning(true);
         ResetStatus();
         HideLive();
+        HideFolderStrip();
         _generatorView = true;
         UpdatePane();
         Line();
@@ -961,6 +976,7 @@ public sealed partial class MainWindow : Window
 
     private async Task ShowDetectionAsync(Detection det)
     {
+        HideFolderStrip();
         _current = det;
         DebugLog.Info($"Detected {det.FilePath}: type={det.TypeName}, format={det.Target?.FormatId}, modes={string.Join(",", det.Target?.Modes ?? [])}, " +
                       $"protection={det.Target?.Protection}, message={det.Message}");
@@ -989,11 +1005,11 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Shows a detection result: file card and the details in the log. False when there is nothing to attack.</summary>
-    private bool ShowDetectionInfo(Detection det)
+    private bool ShowDetectionInfo(Detection det, bool clear = true)
     {
         _current = det;
         Title = $"{AppName} - {Path.GetFileName(det.FilePath)}";
-        ClearInfo();
+        if (clear) ClearInfo();
         ResetStatus();
         HideLive();
         _fileCard.Show(det);
@@ -1022,8 +1038,36 @@ public sealed partial class MainWindow : Window
         }
         Line("File is password protected to open.", bold: true);
         if (det.Target.Notes is { } notes) Line(notes, Palette.DimBrush);
+        ShowTriedBefore(det.Target);
         SetRunning(false);
         return true;
+    }
+
+    /// <summary>"Tried before: N runs, last date, result. Show history" when the file has recorded runs.</summary>
+    private void ShowTriedBefore(HashTarget target)
+    {
+        if (!_settings.KeepHistory) return;
+        string key = SessionState.KeyFor(target);
+        IReadOnlyList<HistoryRun> runs;
+        try { runs = _history.Runs(fileKey: key); }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            DebugLog.Warn("Could not read the attack history: " + ex.Message);
+            return;
+        }
+        if (runs.Count == 0) return;
+        Write(HistoryText.TriedBeforeLine(runs) + " ", Palette.DimBrush);
+        WriteLink("Show history", () => ShowHistory(key));
+    }
+
+    /// <summary>Tools > History, or the history of one file (<paramref name="fileKey"/>).</summary>
+    private void ShowHistory(string? fileKey)
+    {
+        _historyWindow?.Close();
+        var w = new HistoryWindow(_history, fileKey, OpenFileAsync) { IsBusy = () => _cts is not null || _busyDialog };
+        w.Closed += (_, _) => { if (_historyWindow == w) _historyWindow = null; };
+        _historyWindow = w;
+        w.Show(this);
     }
 
 #if DEBUG
@@ -1121,7 +1165,12 @@ public sealed partial class MainWindow : Window
         try { ok = await w.ShowDialog<bool>(this) && w.Steps.Count > 0; }
         finally { _busyDialog = false; }
         DebugLog.Info(ok ? $"Wizard finished with {w.Steps.Count} step(s): " + string.Join(" | ", w.Steps.Select(s => s.Describe())) : "Wizard cancelled");
-        if (ok) await RunAsync(w.Steps, null, w.ScenarioName is { } sn ? "Scenario: " + sn : null);
+        if (ok)
+        {
+            var steps = w.Steps.ToList();
+            if (KnownPasswords.Step(_settings) is { } known) steps.Insert(0, known);
+            await RunAsync(steps, null, w.ScenarioName is { } sn ? "Scenario: " + sn : null);
+        }
     }
 
     private List<Scenario> LoadScenarios()
@@ -1140,11 +1189,19 @@ public sealed partial class MainWindow : Window
         return ScenarioParser.LoadDefault();
     }
 
-    private async Task RunAsync(IReadOnlyList<AttackSpec> steps, SessionState? resume, string? badge = null)
+    /// <summary>True when the last <see cref="RunAsync"/> ended because hashcat could not be started (a Win32 or policy error).</summary>
+    private bool _runStartFailed;
+
+    /// <summary>
+    /// Attacks the current file. <paramref name="unattended"/> (folder mode) shows no password-found window,
+    /// copies nothing to the clipboard, does not open the Dependencies page and leaves the GPU power limit to the caller.
+    /// </summary>
+    private async Task<SessionResult> RunAsync(IReadOnlyList<AttackSpec> steps, SessionState? resume, string? badge = null, bool unattended = false)
     {
         var det = _current!;
         var target = det.Target!;
         _cts = new CancellationTokenSource();
+        _runStartFailed = false;
         SetRunning(true);
         ResetStatus();
         BeginLive(steps, resume is not null ? "Resumed" : badge ?? (steps.Count == 1 ? ChipLabel(steps[0]) : $"{steps.Count} steps"));
@@ -1152,13 +1209,14 @@ public sealed partial class MainWindow : Window
         Line(resume is null ? "Attack started." : "Continuing interrupted attack.", bold: true);
         if (_settings.PreventScreensaver) Platform.KeepAwake(true);
 
-        var session = new RecoverySession(_hashcat, _settings) { Devices = _devices };
+        var session = new RecoverySession(_hashcat, _settings) { Devices = _devices, CallerOwnsPowerLimit = unattended };
         session.ConfirmElevation = r => Dispatcher.UIThread.InvokeAsync(() => PowerLimitWindow.AskAsync(this, r));
         session.Log += (k, m) => Log(k, m);
         session.StepStarted += (i, n, desc, ks) => Dispatcher.UIThread.Post(() =>
         {
             _stepStarted = DateTime.Now;
             _stepKeyspace = ks;
+            _stepLabel = desc;
             _progress.Snap(0);
             _curPassword.Text = "starting...";
             OnStepStarted(i, n, desc);
@@ -1166,6 +1224,7 @@ public sealed partial class MainWindow : Window
         // The UI timer picks up the newest status (at most 8 times a second).
         session.Status += s => _latest = s;
         session.Thermal += e => Dispatcher.UIThread.Post(() => OnThermal(e));
+        var recorder = HistoryRecorder.Attach(session, _settings, _history, target, det.FilePath, folderMode: unattended, _devices);
 
         SessionResult result;
         var token = _cts.Token;
@@ -1176,6 +1235,11 @@ public sealed partial class MainWindow : Window
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidOperationException)
         {
             result = new SessionResult { Outcome = SessionOutcome.Error, Error = ex.Message };
+            _runStartFailed = ex is System.ComponentModel.Win32Exception || SmartAppControl.IsPolicyBlock(ex);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException && FinishRecorder(recorder, ex))
+        {
+            throw;   // never reached: the filter closes the history row and lets the exception go on
         }
         finally
         {
@@ -1189,7 +1253,8 @@ public sealed partial class MainWindow : Window
             SetRunning(false);
             _settings.Save();
         }
-        if (_closeConfirmed) return;   // the window is closing; nothing more to show
+        recorder?.Finish(result);
+        if (_closeConfirmed) return result;   // the window is closing; nothing more to show
         FinishLive(result);
         if (result.Passwords.Count > 0 && result.Outcome is SessionOutcome.Error or SessionOutcome.Stopped)
         {
@@ -1214,7 +1279,7 @@ public sealed partial class MainWindow : Window
                 Log(LogKind.Success, result.Outcome == SessionOutcome.FoundInCache ? "Previously recovered password(s):" : "Password found:");
                 foreach (var p in result.Passwords) Write((p.Length == 0 ? "(empty)" : p) + "\n", Palette.SuccessBrush, true, 18, log: false);
                 DebugLog.Info($"Outcome {result.Outcome}: {result.Passwords.Count} password(s), lengths " + string.Join(",", result.Passwords.Select(x => x.Length)));
-                if (result.Passwords.Count > 0)
+                if (result.Passwords.Count > 0 && !unattended)
                 {
                     if (result.Passwords[0].Length > 0 && await CopyAsync(result.Passwords[0])) Line("Password copied to the clipboard.", Palette.DimBrush);
                     string pw0 = result.Passwords[0];
@@ -1229,7 +1294,7 @@ public sealed partial class MainWindow : Window
                     Write(k1, Palette.DimBrush, log: false);
                     Line(" (found by key search; the password above derives the same key, so it opens the document).", Palette.DimBrush);
                 }
-                if (result.Outcome == SessionOutcome.FoundInCache) WriteLink("Clear password cache", ClearPasswordCacheForCurrent);
+                if (result.Outcome == SessionOutcome.FoundInCache && !unattended) WriteLink("Clear password cache", ClearPasswordCacheForCurrent);
                 if (_settings.AutoDecrypt && result.Outcome == SessionOutcome.Found && result.Passwords.Count > 0)
                     AutoDecrypt(det, result.Passwords[0]);
                 Execute(_settings.ExecuteOnSuccess);
@@ -1262,7 +1327,8 @@ public sealed partial class MainWindow : Window
             case SessionOutcome.Stopped:
                 ResetStatus();
                 Line();
-                Log(LogKind.Warning, "Attack was interrupted by user. Open the same file again to continue it.");
+                Log(LogKind.Warning, unattended ? "Attack was interrupted by user. Open the same folder again to continue it."
+                    : "Attack was interrupted by user. Open the same file again to continue it.");
                 break;
             default:
                 ResetStatus();
@@ -1270,12 +1336,19 @@ public sealed partial class MainWindow : Window
                 Log(LogKind.Error, "Attack was interrupted because of an error: " + result.Error);
                 Execute(_settings.ExecuteOnFail);
                 // The CPU runtime row exists only where RecoverKit can install it (Windows).
-                if (CpuRuntime.IsSupportedPlatform
-                    && (result.Error?.StartsWith(HashcatRunner.NoCpuDeviceMessage, StringComparison.Ordinal) == true
-                        || result.Error?.Contains("No OpenCL, HIP or CUDA compatible platform", StringComparison.OrdinalIgnoreCase) == true))
+                if (!unattended && CpuRuntime.IsSupportedPlatform
+                    && (HashcatRunner.IsNoCpuDeviceError(result.Error) || HashcatRunner.IsNoPlatformError(result.Error)))
                     Dispatcher.UIThread.Post(() => _ = ShowDependenciesAsync(DepsTrigger.NeedCpu));
                 break;
         }
+        return result;
+    }
+
+    /// <summary>Closes the history row of a run that ended with an unexpected exception; always false (an exception filter).</summary>
+    private static bool FinishRecorder(HistoryRecorder? recorder, Exception ex)
+    {
+        recorder?.Finish(new SessionResult { Outcome = SessionOutcome.Error, Error = ex.Message });
+        return false;
     }
 
     /// <summary>Shows a weak protection that can be undone right away: its password and a save link.</summary>
@@ -1333,6 +1406,7 @@ public sealed partial class MainWindow : Window
 
     private void StopAttack()
     {
+        if (_folderActive) _folderStop = true;
         if (_cts is null) return;
         Line("Please wait while stopping attack...", Palette.DimBrush);
         _cts.Cancel();
@@ -1346,7 +1420,7 @@ public sealed partial class MainWindow : Window
         ToolTip.SetTip(_curSpeed, "Average: " + (elapsed > 1 ? Fmt.FullSpeed((s.ProgressDone - s.ResumedFrom) / elapsed) : Fmt.FullSpeed(speed)));
         long remaining = Math.Max(0, s.ProgressTotal - s.ProgressDone);
         _estTime.Text = s.Status == 3 && speed > 0 ? Fmt.Duration(remaining / speed) : s.StatusText;
-        _curPassword.Text = TryingText(s);
+        _curPassword.Text = HashcatStatus.TryingText(s, _stepLabel);
         _tested.Text = Fmt.Count(s.ProgressDone);
         ToolTip.SetTip(_tested, $"{Fmt.Count(s.ProgressDone)} of {Fmt.Count(s.ProgressTotal)} ({s.Fraction:P1}) in this step");
         _progress.Value = Math.Clamp(s.Fraction, 0, 1);
@@ -1369,21 +1443,11 @@ public sealed partial class MainWindow : Window
         return temps.Count > 0 ? temps.Max() : -1;
     }
 
-    /// <summary>
-    /// What hashcat is working on: the mask or the wordlist (and rules), as its status reports it. hashcat
-    /// does not report single candidates in its JSON status, so this never shows invented passwords.
-    /// </summary>
-    internal static string TryingText(HashcatStatus s)
-    {
-        static string Short(string v) => v.Contains('/') || v.Contains('\\') ? Path.GetFileName(v) : v;
-        var b = Short(s.GuessBase);
-        if (s.GuessMod is { Length: > 0 } m) b = b.Length > 0 ? $"{b} + {Short(m)}" : Short(m);
-        if (s.MaskLength is int ml && ml > 0) b = b.Length > 0 ? $"{b} ({ml})" : $"{ml} characters";
-        return b.Length > 0 ? b : s.StatusText;
-    }
+    private string? _stepLabel;
 
     private void ResetStatus()
     {
+        _stepLabel = null;
         foreach (var l in new[] { _curPassword, _estTime, _curSpeed, _tested }) { l.Text = "-"; ToolTip.SetTip(l, null); }
         _progress.Snap(0);
         _progress.Fill = Palette.AccentBrush;
@@ -1491,6 +1555,7 @@ public sealed partial class MainWindow : Window
             var lines = File.ReadAllLines(potfile);
             var keep = lines.Where(l => !hashes.Any(h => l.StartsWith(h, StringComparison.OrdinalIgnoreCase))).ToArray();
             File.WriteAllLines(potfile, keep);
+            KnownPasswords.Delete(_settings);
             DebugLog.Info($"Password cache: removed {lines.Length - keep.Length} entr(ies) for {t.FormatId}");
             Line($"Password cache cleared for this file ({lines.Length - keep.Length} entr{(lines.Length - keep.Length == 1 ? "y" : "ies")}).", Palette.DimBrush);
         }
@@ -1618,13 +1683,14 @@ public sealed partial class MainWindow : Window
 
     private async void OnClosing(object? sender, WindowClosingEventArgs e)
     {
-        if (_cts is not null && !_closeConfirmed)
+        if ((_cts is not null || _folderActive) && !_closeConfirmed)
         {
             e.Cancel = true;
             if (!await Msg.Ask(this, "An attack is running. Stop it and exit?\n(It can be continued later.)")) return;
             _closeConfirmed = true;
+            _folderStop = true;
             _cts?.Cancel();
-            for (int i = 0; i < 100 && _cts is not null; i++) await Task.Delay(100);
+            for (int i = 0; i < 100 && (_cts is not null || _folderActive); i++) await Task.Delay(100);
             Close();
             return;
         }

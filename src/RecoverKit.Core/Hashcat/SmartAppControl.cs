@@ -40,7 +40,7 @@ public static class SmartAppControl
     };
 
     /// <summary>Windows refused to start the program because of an application control policy.</summary>
-    internal static bool IsPolicyBlock(Exception? ex)
+    public static bool IsPolicyBlock(Exception? ex)
     {
         for (; ex is not null; ex = ex.InnerException)
             if (ex is Win32Exception { NativeErrorCode: PolicyViolation or DisabledByPolicy })
@@ -58,11 +58,14 @@ public static class SmartAppControl
         bool startFailed = policy || failure is TimeoutException;
         if (state == SmartAppControlState.On && startFailed) return BlockedMessage;
         if (policy)
-            return $"A Windows application control policy blocks hashcat (Windows error {PolicyViolation} or {DisabledByPolicy}), " +
+            return PolicyBlockedFragment + $" (Windows error {PolicyViolation} or {DisabledByPolicy}), " +
                    "so it cannot start from any folder and repairing it does not help. On a work or school PC, ask the administrator " +
                    $"to allow the hashcat folder {folder}.";
         return null;
     }
+
+    /// <summary>Start of the message <see cref="Explain"/> gives for an application control policy other than Smart App Control.</summary>
+    public const string PolicyBlockedFragment = "A Windows application control policy blocks hashcat";
 
     public const string BlockedMessage =
         "Windows Smart App Control is blocking hashcat. It only lets programs run that are signed by a known publisher " +

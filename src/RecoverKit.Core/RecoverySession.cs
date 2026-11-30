@@ -93,7 +93,7 @@ public sealed class SessionState
 }
 
 /// <summary>Runs a list of attacks against a target with hashcat until the password is found.</summary>
-public sealed partial class RecoverySession(HashcatTool? hashcat, Settings settings)
+public sealed partial class RecoverySession(HashcatTool? hashcat, Settings settings) : History.IRunEvents
 {
     private readonly HashcatTool tool = hashcat!;
     public event Action<LogKind, string>? Log;
@@ -102,6 +102,8 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
     public event Action<Hashcat.ThermalEvent>? Thermal;
     /// <summary>(step index, step count, description, estimated candidates).</summary>
     public event Action<int, int, string, BigInteger>? StepStarted;
+    /// <summary>(step index, description, reason): a step was left out; the same reason is logged.</summary>
+    public event Action<int, string, string>? StepSkipped;
 
     public IReadOnlyList<BackendDevice>? Devices { get; set; }
 
@@ -110,6 +112,12 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
     /// explanation to show. Without it (or on "without power limit") the attack runs unlimited.
     /// </summary>
     public Func<PowerLimitRequest, Task<ElevationChoice>>? ConfirmElevation { get; set; }
+
+    /// <summary>
+    /// The caller (a folder run) applied the GPU power limit for all its files itself, so RunAsync does
+    /// not ask for it or set it again.
+    /// </summary>
+    public bool CallerOwnsPowerLimit { get; set; }
 
     public PlannerContext PlannerContext => new()
     {
@@ -168,7 +176,8 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
             }
         }
 
-        var power = await StartPowerLimitAsync(ct);
+        var power = CallerOwnsPowerLimit ? (Session: null, Cancelled: false)
+            : await PowerLimitGate.StartAsync(settings, Devices, ConfirmElevation, (kind, message) => Log?.Invoke(kind, message), ct);
         if (power.Cancelled)
         {
             var stopped = new SessionResult { Outcome = SessionOutcome.Stopped };
@@ -230,31 +239,6 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
             else rejected++;
         }
         return (confirmed, rejected);
-    }
-
-    /// <summary>Applies the optional NVIDIA power limit for the whole attack, after the user saw why admin rights are needed.</summary>
-    private async Task<(PowerLimitSession? Session, bool Cancelled)> StartPowerLimitAsync(CancellationToken ct)
-    {
-        if (!settings.GpuPowerLimit || !HashcatRunner.UsesGpu(settings, Devices))
-            return (null, false);
-        var request = NvidiaPower.BuildRequest(settings, await PowerLimiter.QueryAsync());
-        if (request is null) return (null, false);
-        var choice = ConfirmElevation is null ? ElevationChoice.WithoutPowerLimit : await ConfirmElevation(request);
-        if (choice == ElevationChoice.Cancel) return (null, true);
-        if (choice == ElevationChoice.WithoutPowerLimit)
-        {
-            Log?.Invoke(LogKind.Warning, "Running without the GPU power limit.");
-            return (null, false);
-        }
-        var (session, error) = await PowerLimiter.StartAsync(request, ct);
-        if (session is null)
-        {
-            Log?.Invoke(LogKind.Warning, $"GPU power limit not applied ({error}); running without it.");
-            return (null, false);
-        }
-        Log?.Invoke(LogKind.Info, "GPU power limit set: " +
-            string.Join(", ", request.Targets.Select(t => $"{PowerLimitRequest.Watts(t.Watts)} for {t.Name}")) + ".");
-        return (session, false);
     }
 
     private static bool IsMultiNetworkWpa(HashTarget target)
@@ -344,6 +328,7 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
             catch (AttackPlanException ex)
             {
                 Log?.Invoke(LogKind.Warning, $"Step {si + 1}/{state.Steps.Count} skipped: {ex.Message}");
+                StepSkipped?.Invoke(si, spec.Describe(), ex.Message);
                 continue;
             }
 
@@ -359,6 +344,7 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
                 if (!settings.TryStayZipAttack)
                 {
                     Log?.Invoke(LogKind.Info, $"Step {si + 1}/{state.Steps.Count} skipped: the fast key search is disabled in Preferences.");
+                    StepSkipped?.Invoke(si, attack.Description, "the fast key search is disabled in Preferences.");
                     continue;
                 }
                 StepStarted?.Invoke(si, state.Steps.Count, attack.Description, attack.Keyspace);
@@ -397,7 +383,9 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
                 string tableSsid = Convert.ToHexString(pmkTable.Ssid).ToLowerInvariant();
                 if (!essids.Contains(tableSsid))
                 {
-                    Log?.Invoke(LogKind.Warning, $"Step {si + 1}/{state.Steps.Count} skipped: the PMK table was made for SSID \"{System.Text.Encoding.UTF8.GetString(pmkTable.Ssid)}\", not this network.");
+                    string pmkReason = $"the PMK table was made for SSID \"{System.Text.Encoding.UTF8.GetString(pmkTable.Ssid)}\", not this network.";
+                    Log?.Invoke(LogKind.Warning, $"Step {si + 1}/{state.Steps.Count} skipped: {pmkReason}");
+                    StepSkipped?.Invoke(si, attack.Description, pmkReason);
                     continue;
                 }
                 string list = Path.Combine(settings.SessionsDir, key + ".pmklist");
@@ -474,6 +462,7 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
                         cpuOnlyReason ??= why is null ? needsCpu : why + " " + needsCpu;
                         stepsNeedingCpu++;
                         Log?.Invoke(LogKind.Warning, $"Step {si + 1}/{state.Steps.Count} skipped: {cpuOnlyReason}");
+                        StepSkipped?.Invoke(si, attack.Description, cpuOnlyReason);
                         break;
                     }
                     if (why is not null && mi == startMode) Log?.Invoke(LogKind.Warning, why);

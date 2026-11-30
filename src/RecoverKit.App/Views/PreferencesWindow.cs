@@ -8,6 +8,7 @@ using RecoverKit.App.Ui;
 using RecoverKit.Core;
 using RecoverKit.Core.Attacks;
 using RecoverKit.Core.Hashcat;
+using RecoverKit.Core.History;
 using RecoverKit.Core.Diagnostics;
 using RecoverKit.Core.Native;
 
@@ -91,6 +92,7 @@ public sealed class PreferencesWindow : Window
     private readonly CheckBox _noKeyCache = Check("Don't use key cache");
     private readonly CheckBox _tryStay = Check("Try the fast ZIP key search first (WinZip-style archives with 5+ encrypted files)");
     private readonly CheckBox _reduce = Check("Reduce informational output (hide hashcat messages)");
+    private readonly CheckBox _keepHistory = Check("Keep attack history");
     private readonly CheckBox _autoUpdate = Check("Check for updates when RecoverKit starts (at most once an hour)");
     private readonly CheckBox _logHashes = Check("Include extracted hashes (only needed to debug file parsing)");
     private readonly Button _apply;
@@ -502,6 +504,7 @@ public sealed class PreferencesWindow : Window
             if (!await Msg.Ask(this, "Delete all cached recovered passwords?", Title)) return;
             try
             {
+                KnownPasswords.Delete(_s);
                 File.Delete(_s.PotfilePath);
                 foreach (var file in Directory.EnumerateFiles(_s.VolumePasswordCacheDir, "*.potfile")) File.Delete(file);
                 await Msg.Info(this, "Done!", Title);
@@ -527,6 +530,14 @@ public sealed class PreferencesWindow : Window
             Platform.Shell(DebugLog.Directory);
         }, 120);
 
+        var deleteHistory = L.Button("Delete history...", async () =>
+        {
+            if (!await Msg.Ask(this, "Delete the whole attack history? Passwords in the password cache are not affected.", Title)) return;
+            try { new HistoryStore(_s.HistoryPath).DeleteAll(); await Msg.Info(this, "Done!", Title); }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            { await Msg.Warn(this, ex.Message, Title); }
+        }, 140);
+
         Control Line(Control left, Control right)
         {
             var g = L.Grid("*,Auto", columnSpacing: 12);
@@ -544,6 +555,7 @@ public sealed class PreferencesWindow : Window
             L.Group("Updates", L.Column(4, _autoUpdate,
                 L.Text("Asks GitHub which version is the latest. Your files and passwords are never sent.", dim: true, wrap: true))),
             L.Group("Interrupted attacks", clearSessions),
+            L.Group("Attack history", Line(_keepHistory, deleteHistory)),
             L.Group("Debug log", Line(_logHashes, openLog)));
     }
 
@@ -588,6 +600,7 @@ public sealed class PreferencesWindow : Window
         _reduce.IsChecked = _s.ReduceOutput;
         _logHashes.IsChecked = _s.DebugLogIncludeHashes;
         _autoUpdate.IsChecked = _s.CheckForUpdatesAtStart;
+        _keepHistory.IsChecked = _s.KeepHistory;
         FillDevices();
     }
 
@@ -749,6 +762,7 @@ public sealed class PreferencesWindow : Window
         _s.ReduceOutput = _reduce.IsChecked == true;
         _s.DebugLogIncludeHashes = _logHashes.IsChecked == true;
         _s.CheckForUpdatesAtStart = _autoUpdate.IsChecked == true;
+        _s.KeepHistory = _keepHistory.IsChecked == true;
         DebugLog.IncludeHashes = _s.DebugLogIncludeHashes;
     }
 
