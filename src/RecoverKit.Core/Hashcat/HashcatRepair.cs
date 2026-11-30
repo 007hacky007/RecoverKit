@@ -33,6 +33,7 @@ public static class HashcatRepair
         public Func<string, CancellationToken, Task<bool>> Starts { get; init; } = StartsAsync;
         public Action<string> StopProcesses { get; init; } = StopHashcatIn;
         public Func<string, int> RunningIn { get; init; } = CountHashcatIn;
+        public Func<SmartAppControlState> AppControl { get; init; } = SmartAppControl.Current;
         public Func<string?, string?> Current { get; init; } = path => HashcatTool.Locate(path)?.Exe;
         public Func<RepairQuestion, CancellationToken, Task<bool>>? Ask { get; init; }
     }
@@ -72,6 +73,8 @@ public static class HashcatRepair
         Say("Checking whether hashcat starts from RecoverKit's own folder...");
         bool bundleStarts = await env.Starts(bundleExe, ct);
         if (bundleStarts && env.InPlace) return bundleExe;
+        if (!bundleStarts && env.AppControl() == SmartAppControlState.On)
+            throw new InstallException(SmartAppControl.BlockedMessage);
         if (!bundleStarts)
             throw new InstallException(
                 $"hashcat does not start even from RecoverKit's own folder ({bundle}), so antivirus software is probably blocking it. " +

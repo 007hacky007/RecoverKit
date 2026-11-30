@@ -14,6 +14,8 @@ public sealed record MachineFacts
     public bool HashcatRunsInPlace { get; init; }
     /// <summary>hashcat did not answer <c>--version</c> in time (it did not start at all).</summary>
     public bool HashcatStartTimedOut { get; init; }
+    /// <summary>Windows refuses to start hashcat (Smart App Control or another application control policy).</summary>
+    public bool HashcatBlockedByPolicy { get; init; }
     /// <summary>Raw output of <c>hashcat --version</c>.</summary>
     public string? HashcatVersion { get; init; }
     public string? HashcatError { get; init; }
@@ -63,7 +65,10 @@ public static class DependencyCheck
         }
         if (!string.IsNullOrEmpty(f.HashcatError))
         {
-            // RecoverKit's own copy did not start (antivirus, a stuck process, a damaged copy): repair it.
+            // No copy of hashcat can start while Windows blocks it: Repair and the bundled copy would not help.
+            if (f.HashcatBlockedByPolicy)
+                return new(DependencyId.Hashcat, pinnedName, Light.Red, f.HashcatError, DependencyAction.None);
+            // RecoverKit's own copy did not start (a scanner holding it, a stuck process, a damaged copy): repair it.
             if (f.HashcatStartTimedOut && f.BundleAvailable && f.HashcatIsManaged)
                 return new(DependencyId.Hashcat, pinnedName, Light.Red,
                     f.HashcatError + " Repair stops stuck hashcat programs and copies hashcat again. It shows what it will do first, and asks before it moves hashcat to another folder or removes anything.",

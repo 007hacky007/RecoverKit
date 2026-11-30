@@ -24,7 +24,8 @@ public class HashcatRepairTests
     }
 
     private static HashcatRepair.Environment Env(string root, string bundle, Func<string, bool> starts, List<string> stopped, bool inPlace = false,
-        Func<RepairQuestion, bool>? answer = null, List<RepairQuestion>? asked = null, int running = 0)
+        Func<RepairQuestion, bool>? answer = null, List<RepairQuestion>? asked = null, int running = 0,
+        SmartAppControlState appControl = SmartAppControlState.Off)
         => new(System.IO.Path.Combine(root, "engines", "hashcat-8.0.0", HashcatInstaller.ExeName))
         {
             Bundle = bundle, InPlace = inPlace, Engines = new HashcatInstaller(System.IO.Path.Combine(root, "engines")),
@@ -32,6 +33,7 @@ public class HashcatRepairTests
             Starts = (exe, _) => Task.FromResult(starts(exe)),
             StopProcesses = stopped.Add,
             RunningIn = _ => running,
+            AppControl = () => appControl,
             Current = path => path,
             Ask = answer is null ? null : (q, _) => { asked?.Add(q); return Task.FromResult(answer(q)); },
         };
@@ -143,6 +145,16 @@ public class HashcatRepairTests
         var ex = await Assert.ThrowsAsync<InstallException>(() => HashcatRepair.RepairAsync(Env(t.Path, bundle, _ => false, []), null, default));
         Assert.Contains("Protection history", ex.Message);
         Assert.False(Directory.Exists(System.IO.Path.Combine(t.Path, "alt1")));
+    }
+
+    [Fact]
+    public async Task SmartAppControlIsNamedInsteadOfAntivirus()
+    {
+        using var t = new TempDir();
+        var bundle = MakeBundle(t.Path);
+        var ex = await Assert.ThrowsAsync<InstallException>(() =>
+            HashcatRepair.RepairAsync(Env(t.Path, bundle, _ => false, [], appControl: SmartAppControlState.On), null, default));
+        Assert.Equal(SmartAppControl.BlockedMessage, ex.Message);
     }
 
     [Fact]

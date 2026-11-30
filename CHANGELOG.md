@@ -5,6 +5,13 @@ All notable changes to RecoverKit. Downloads are on the
 
 ## [Unreleased]
 
+### Fixed
+- When Windows Smart App Control blocks hashcat, RecoverKit now says so and explains how to turn it
+  off, instead of blaming antivirus software and offering a Repair that cannot help. Other Windows
+  application control policies that block hashcat are reported the same way.
+- The Windows installer stops with an explanation when Smart App Control is on, because the installed
+  app could not start.
+
 ## [1.9.1] - 2026-11-17
 
 ### Added

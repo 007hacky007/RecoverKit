@@ -22,6 +22,7 @@ public sealed record DependencyScan(
         string version = "";
         string? error = null;
         bool startTimedOut = false;
+        bool blockedByPolicy = false;
         List<BackendDevice>? devices = null;
 
         if (tool is not null)
@@ -39,6 +40,17 @@ public sealed record DependencyScan(
                 error = ex is TimeoutException ? ex.Message : "hashcat could not run: " + ex.Message;
                 startTimedOut = ex is HashcatStartTimeoutException;
                 devices = null;
+                // Only a failure to start says anything about Windows blocking hashcat; a hanging -I does not.
+                if (ex is not TimeoutException || startTimedOut)
+                {
+                    var appControl = SmartAppControl.Current();
+                    DebugLog.Info($"hashcat did not start; Smart App Control: {appControl}");
+                    if (SmartAppControl.Explain(ex, appControl, tool.Directory) is { } blocked)
+                    {
+                        error = blocked;
+                        blockedByPolicy = true;
+                    }
+                }
             }
         }
 
@@ -55,6 +67,7 @@ public sealed record DependencyScan(
             HashcatIsManaged = tool?.IsManaged ?? false,
             HashcatRunsInPlace = tool?.IsInPlaceBundle ?? false,
             HashcatStartTimedOut = startTimedOut,
+            HashcatBlockedByPolicy = blockedByPolicy,
             HashcatVersion = tool is null ? null : version,
             HashcatError = error,
             Devices = devices,
