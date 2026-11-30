@@ -66,6 +66,8 @@ public sealed class Settings
     public int GpuTempLimit { get; set; } = 85;               // °C, 60..100
     public int GpuTempHysteresis { get; set; } = 10;          // °C, 3..30: resume at or below limit - hysteresis
     public int GpuDutyPercent { get; set; } = 100;            // share of time the GPU works (100 = always); rests in between
+    /// <summary>Record every attack run in the history database (<see cref="HistoryPath"/>).</summary>
+    public bool KeepHistory { get; set; } = true;
     public bool GpuPowerLimit { get; set; }                   // NVIDIA power limit during attacks (asks for admin rights per attack)
     public Dictionary<int, int> GpuPowerWatts { get; set; } = new();   // nvidia-smi GPU index -> watts
 
@@ -111,6 +113,7 @@ public sealed class Settings
     [JsonIgnore] public static string AppDataDir { get; } = InitAppData();
 
     [JsonIgnore] public string PotfilePath => Path.Combine(AppDataDir, "recovered.potfile");
+    [JsonIgnore] public string HistoryPath => Path.Combine(AppDataDir, "history.db");
     [JsonIgnore] public string VolumePasswordCacheDir => Directory.CreateDirectory(Path.Combine(AppDataDir, "volume-passwords")).FullName;
     [JsonIgnore] public string KeyCachePath { get; set; } = Path.Combine(AppDataDir, "keys.cache");
     [JsonIgnore] public string SessionsDir { get; set; } = Directory.CreateDirectory(Path.Combine(AppDataDir, "sessions")).FullName;

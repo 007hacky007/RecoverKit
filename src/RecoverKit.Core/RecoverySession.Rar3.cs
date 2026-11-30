@@ -69,6 +69,7 @@ public sealed partial class RecoverySession
                 {
                     skipped = supported;
                     Log?.Invoke(LogKind.Warning, $"Step {i + 1}/{state.Steps.Count} skipped: {supported}");
+                    StepSkipped?.Invoke(i, spec.Describe(), supported);
                     continue;
                 }
                 PreparedAttack attack;
@@ -77,6 +78,7 @@ public sealed partial class RecoverySession
                 {
                     skipped = ex.Message;
                     Log?.Invoke(LogKind.Warning, $"Step {i + 1}/{state.Steps.Count} skipped: {ex.Message}");
+                    StepSkipped?.Invoke(i, spec.Describe(), ex.Message);
                     continue;
                 }
                 var space = MaskSpace.FromHashcatArgs(attack.Args);
@@ -86,6 +88,7 @@ public sealed partial class RecoverySession
                 {
                     skipped = "This RAR 3 CPU attack has an unsupported mask or a keyspace too large to checkpoint. " + supported;
                     Log?.Invoke(LogKind.Warning, skipped);
+                    StepSkipped?.Invoke(i, attack.Description, skipped);
                     continue;
                 }
                 string session = $"rk-{key}-rar3-{i}";
