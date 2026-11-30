@@ -351,8 +351,11 @@ public sealed partial class HashcatTool
          : $"hashcat did not start within {timeout.TotalSeconds:F0} s. Antivirus software may be scanning or blocking it: " +
            $"allow the folder {folder} in your antivirus (and restore hashcat from its quarantine if it is there), then click Check again.";
 
+    /// <summary>Part of <see cref="DevicesTimeoutMessage"/> that does not depend on the timeout.</summary>
+    internal const string DevicesTimeoutFragment = "did not list the graphics cards and processors";
+
     internal static string DevicesTimeoutMessage(TimeSpan timeout)
-        => $"hashcat started but did not list the graphics cards and processors within {timeout.TotalSeconds:F0} s (hashcat -I). " +
+        => $"hashcat started but {DevicesTimeoutFragment} within {timeout.TotalSeconds:F0} s (hashcat -I). " +
            "A graphics card driver or an OpenCL runtime is probably hanging: update or reinstall the graphics driver, restart the computer, then click Check again.";
 
     public static List<BackendDevice> ParseDevices(string text)

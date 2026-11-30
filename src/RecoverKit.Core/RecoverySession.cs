@@ -113,6 +113,12 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
     /// </summary>
     public Func<PowerLimitRequest, Task<ElevationChoice>>? ConfirmElevation { get; set; }
 
+    /// <summary>
+    /// The caller (a folder run) applied the GPU power limit for all its files itself, so RunAsync does
+    /// not ask for it or set it again.
+    /// </summary>
+    public bool CallerOwnsPowerLimit { get; set; }
+
     public PlannerContext PlannerContext => new()
     {
         DataPath = settings.DataPath,
@@ -170,7 +176,8 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
             }
         }
 
-        var power = await StartPowerLimitAsync(ct);
+        var power = CallerOwnsPowerLimit ? (Session: null, Cancelled: false)
+            : await PowerLimitGate.StartAsync(settings, Devices, ConfirmElevation, (kind, message) => Log?.Invoke(kind, message), ct);
         if (power.Cancelled)
         {
             var stopped = new SessionResult { Outcome = SessionOutcome.Stopped };
@@ -232,31 +239,6 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
             else rejected++;
         }
         return (confirmed, rejected);
-    }
-
-    /// <summary>Applies the optional NVIDIA power limit for the whole attack, after the user saw why admin rights are needed.</summary>
-    private async Task<(PowerLimitSession? Session, bool Cancelled)> StartPowerLimitAsync(CancellationToken ct)
-    {
-        if (!settings.GpuPowerLimit || !HashcatRunner.UsesGpu(settings, Devices))
-            return (null, false);
-        var request = NvidiaPower.BuildRequest(settings, await PowerLimiter.QueryAsync());
-        if (request is null) return (null, false);
-        var choice = ConfirmElevation is null ? ElevationChoice.WithoutPowerLimit : await ConfirmElevation(request);
-        if (choice == ElevationChoice.Cancel) return (null, true);
-        if (choice == ElevationChoice.WithoutPowerLimit)
-        {
-            Log?.Invoke(LogKind.Warning, "Running without the GPU power limit.");
-            return (null, false);
-        }
-        var (session, error) = await PowerLimiter.StartAsync(request, ct);
-        if (session is null)
-        {
-            Log?.Invoke(LogKind.Warning, $"GPU power limit not applied ({error}); running without it.");
-            return (null, false);
-        }
-        Log?.Invoke(LogKind.Info, "GPU power limit set: " +
-            string.Join(", ", request.Targets.Select(t => $"{PowerLimitRequest.Watts(t.Watts)} for {t.Name}")) + ".");
-        return (session, false);
     }
 
     private static bool IsMultiNetworkWpa(HashTarget target)

@@ -1,0 +1,39 @@
+using RecoverKit.Core.Attacks;
+using RecoverKit.Core.Formats;
+
+namespace RecoverKit.Core.Folder;
+
+/// <summary>Which steps a folder run uses for each file.</summary>
+public static class FolderPlan
+{
+    public const string Automatic = "Automatic (each file's default scenario)";
+    public const string Custom = "Custom steps";
+
+    /// <summary>
+    /// The steps for one file of the queue, cloned: the file format's default scenario (Automatic), the
+    /// named scenario, or the custom steps without format-specific kinds. <paramref name="known"/> (the
+    /// known passwords step) comes first when given. A scenario name that no longer exists falls back
+    /// to the automatic choice.
+    /// </summary>
+    public static IReadOnlyList<AttackSpec> StepsFor(FolderQueue q, HashTarget target, IReadOnlyList<Scenario> scenarios, AttackSpec? known)
+    {
+        IEnumerable<AttackSpec> chosen;
+        if (q.Choice == Custom)
+            chosen = (q.CustomSteps ?? []).Where(s => s.Kind is not (AttackKind.KeySearch or AttackKind.StayZip));
+        else
+        {
+            var scenario = q.Choice == Automatic ? null : scenarios.FirstOrDefault(s => s.Name == q.Choice);
+            scenario ??= scenarios.FirstOrDefault(s => s.DefaultFor.Contains(target.FormatId)) ?? scenarios[0];
+            chosen = scenario.Steps;
+        }
+        var steps = new List<AttackSpec>();
+        if (known is not null) steps.Add(known.Clone());
+        steps.AddRange(chosen.Select(s => s.Clone()));
+        return steps;
+    }
+
+    /// <summary>True when both lists run the same steps, ignoring labelled ones (the known passwords step, whose count changes).</summary>
+    public static bool SameSteps(IReadOnlyList<AttackSpec> a, IReadOnlyList<AttackSpec> b)
+        => a.Where(s => s.Label is null).Select(s => s.Describe())
+            .SequenceEqual(b.Where(s => s.Label is null).Select(s => s.Describe()), StringComparer.Ordinal);
+}
