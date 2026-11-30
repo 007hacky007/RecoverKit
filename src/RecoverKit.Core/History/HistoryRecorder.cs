@@ -1,5 +1,4 @@
 using System.Numerics;
-using Microsoft.Data.Sqlite;
 using RecoverKit.Core.Formats;
 using RecoverKit.Core.Hashcat;
 
@@ -154,8 +153,8 @@ public sealed class HistoryRecorder
     {
         if (_failed) return;
         try { write(); }
-        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException
-                                       or DllNotFoundException or TypeInitializationException)
+        // Any failure here (database, file system, missing native library, bad path) only costs the history.
+        catch (Exception ex) when (ex is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
         {
             _failed = true;
             DebugLog.Warn("Attack history is not recorded for this run: " + ex.Message);

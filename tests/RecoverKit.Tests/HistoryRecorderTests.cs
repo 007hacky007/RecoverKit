@@ -213,6 +213,20 @@ public sealed class HistoryRecorderTests : IDisposable
     }
 
     [Fact]
+    public void RecorderSwallowsUnexpectedStoreErrors()
+    {
+        var store = new HistoryStore(Path.Combine(_dir, "bad\0name", "history.db"));
+        Assert.ThrowsAny<ArgumentException>(() => store.Runs());
+        var recorder = HistoryRecorder.Attach(_events, new Settings(), store, Target, FilePath, false, null, () => _now);
+        Assert.NotNull(recorder);
+        _events.Start(0, "Dictionary a.txt", 100);
+        _events.Progress(50);
+        _events.Skip(1, "Mask", "reason");
+        _events.Start(2, "Brute force", 100);
+        recorder!.Finish(new SessionResult { Outcome = SessionOutcome.NotFound });
+    }
+
+    [Fact]
     public void RecoverySessionIsARunEventSource()
     {
         var s = new Settings();

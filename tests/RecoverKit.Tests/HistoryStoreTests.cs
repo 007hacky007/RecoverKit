@@ -147,6 +147,15 @@ public sealed class HistoryStoreTests : IDisposable
     }
 
     [Fact]
+    public void DatabaseIsUserOnlyOnUnix()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        string path = Path.Combine(_dir, "history.db");
+        new HistoryStore(path).BeginRun(Run("a.zip", DateTime.UtcNow));
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+    }
+
+    [Fact]
     public void SettingsSnapshotNamesTheChoicesAndDevicesInUse()
     {
         var s = new Settings { Strategy = DeviceStrategy.GpuOnly, Workload = 4, OptimizedKernels = false, HybridCpuGpu = true, GpuPowerLimit = true, Priority = ProcessPriority.Normal };

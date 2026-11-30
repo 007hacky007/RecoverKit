@@ -44,11 +44,13 @@ public sealed class HistoryStore(string path)
     private SqliteConnection Open()
     {
         if (System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(Path)) is { Length: > 0 } dir) Directory.CreateDirectory(dir);
+        CreateUserOnly();
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
             DataSource = Path,
             Mode = SqliteOpenMode.ReadWriteCreate,
             Pooling = false,
+            DefaultTimeout = 5,   // seconds: a busy database must not hold up a step change
         }.ToString());
         try
         {
@@ -67,7 +69,23 @@ public sealed class HistoryStore(string path)
         }
     }
 
-    private static void EnsureSchema(SqliteConnection c)
+    /// <summary>On Unix the database holds found passwords, so it is created readable by the user only.</summary>
+    private void CreateUserOnly()
+    {
+        if (OperatingSystem.IsWindows() || File.Exists(Path)) return;
+        try
+        {
+            using var _ = new FileStream(Path, new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+            });
+        }
+        catch (IOException) when (File.Exists(Path)) { }   // created by another process meanwhile
+    }
+
+        private static void EnsureSchema(SqliteConnection c)
     {
         long version = (long)Scalar(c, "PRAGMA user_version")!;
         if (version >= SchemaVersion) return;
