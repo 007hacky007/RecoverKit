@@ -13,7 +13,7 @@ public static class FolderPlan
     /// The steps for one file of the queue, cloned: the file format's default scenario (Automatic), the
     /// named scenario, or the custom steps without format-specific kinds. <paramref name="known"/> (the
     /// known passwords step) comes first when given. A scenario name that no longer exists falls back
-    /// to the automatic choice.
+    /// to the automatic choice; with no scenarios at all only the known step is returned.
     /// </summary>
     public static IReadOnlyList<AttackSpec> StepsFor(FolderQueue q, HashTarget target, IReadOnlyList<Scenario> scenarios, AttackSpec? known)
     {
@@ -23,13 +23,14 @@ public static class FolderPlan
         else
         {
             var scenario = q.Choice == Automatic ? null : scenarios.FirstOrDefault(s => s.Name == q.Choice);
-            scenario ??= scenarios.FirstOrDefault(s => s.DefaultFor.Contains(target.FormatId)) ?? scenarios[0];
-            chosen = scenario.Steps;
+            scenario ??= scenarios.FirstOrDefault(s => s.DefaultFor.Contains(target.FormatId)) ?? scenarios.FirstOrDefault();
+            chosen = scenario?.Steps ?? [];
         }
         var steps = new List<AttackSpec>();
-        if (known is not null) steps.Add(known.Clone());
-        steps.AddRange(chosen.Select(s => s.Clone()));
-        return steps;
+        if (known is not null) steps.Add(known);
+        steps.AddRange(chosen);
+        // Cloned without planner state, so no kernel plan is shared between files or with the scenario list.
+        return steps.Select(s => { var c = s.Clone(); c.DictionaryKernel = null; return c; }).ToList();
     }
 
     /// <summary>True when both lists run the same steps, ignoring labelled ones (the known passwords step, whose count changes).</summary>

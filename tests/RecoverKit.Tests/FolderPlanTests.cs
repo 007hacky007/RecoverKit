@@ -56,6 +56,26 @@ public sealed class FolderPlanTests
     }
 
     [Fact]
+    public void NoScenariosGivesOnlyTheKnownStep()
+    {
+        Assert.Equal(["Passwords found earlier (2)"], Described(FolderPlan.StepsFor(Queue(FolderPlan.Automatic), Target("PDF6"), [], Known(2))));
+        Assert.Empty(FolderPlan.StepsFor(Queue("Gone"), Target("PDF6"), [], null));
+    }
+
+    [Fact]
+    public void StepsCarryNoPlannerState()
+    {
+        var planned = Dictionary;
+        planned.DictionaryKernel = new DictionaryKernelPass();
+        var known = Known(1);
+        known.DictionaryKernel = new DictionaryKernelPass();
+        var steps = FolderPlan.StepsFor(Queue(FolderPlan.Custom, [planned]), Target("ZIPC"), Scenarios, known);
+        Assert.All(steps, s => Assert.Null(s.DictionaryKernel));
+        Assert.NotNull(planned.DictionaryKernel);
+        Assert.NotSame(known, steps[0]);
+    }
+
+    [Fact]
     public void KnownStepComesFirst()
     {
         var steps = FolderPlan.StepsFor(Queue(FolderPlan.Custom, [Dictionary, Mask]), Target("ZIPC"), Scenarios, Known(3));

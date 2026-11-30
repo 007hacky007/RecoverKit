@@ -41,8 +41,8 @@ public sealed class FolderQueue
     /// </summary>
     public static FolderQueue Scan(string folder, Func<string, Detection> detect, CancellationToken ct)
     {
-        var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
-        var files = Directory.EnumerateFiles(folder, "*", options).Order(StringComparer.OrdinalIgnoreCase).ToList();
+        var files = Files(folder, ct);
+        files.Sort(StringComparer.OrdinalIgnoreCase);
         var queue = new FolderQueue { Folder = folder };
         foreach (var file in files)
         {
@@ -66,14 +66,52 @@ public sealed class FolderQueue
                     item.Message = d.Message;
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
+                // A damaged file can make a parser throw anything (InvalidDataException, IndexOutOfRangeException, ...);
+                // it must not stop the scan of the other files.
+                if (ex is not (IOException or UnauthorizedAccessException))
+                    DebugLog.Warn($"Folder scan: detection failed with {ex.GetType().Name}");
                 item.State = FolderItemState.Unreadable;
                 item.Message = ex.Message;
             }
             queue.Items.Add(item);
         }
         return queue;
+    }
+
+    /// <summary>
+    /// Every file under <paramref name="folder"/>, hidden ones and links included. Subfolders that are
+    /// reparse points (symbolic links, junctions) are not entered, so a link to a parent cannot loop;
+    /// files with the reparse attribute (symbolic links, OneDrive placeholders) are kept.
+    /// </summary>
+    private static List<string> Files(string folder, CancellationToken ct)
+    {
+        var options = new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = 0 };
+        var files = new List<string>();
+        var pending = new Stack<string>();
+        pending.Push(folder);
+        while (pending.Count > 0)
+        {
+            ct.ThrowIfCancellationRequested();
+            var dir = new DirectoryInfo(pending.Pop());
+            try
+            {
+                foreach (var file in dir.EnumerateFiles("*", options))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    files.Add(file.FullName);
+                }
+                foreach (var sub in dir.EnumerateDirectories("*", options))
+                    if (!sub.Attributes.HasFlag(FileAttributes.ReparsePoint)) pending.Push(sub.FullName);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                if (dir.FullName == new DirectoryInfo(folder).FullName) throw;
+                DebugLog.Warn($"Folder scan: a subfolder could not be listed ({ex.GetType().Name})");
+            }
+        }
+        return files;
     }
 
     /// <summary>Start of <see cref="Detection.Message"/> when FormatDetector could not open the file.</summary>
@@ -122,7 +160,7 @@ public sealed class FolderQueue
             || error.Contains("No OpenCL, HIP or CUDA compatible platform", StringComparison.OrdinalIgnoreCase)
             || error == SmartAppControl.BlockedMessage
             // HashcatTool.StartTimeoutMessage: "hashcat did not start within N s. ..."
-            || error.Contains("did not start", StringComparison.Ordinal)
+            || error.StartsWith(HashcatTool.StartTimeoutPrefix, StringComparison.Ordinal)
             // SmartAppControl.Explain, another application control policy blocking hashcat.
             || error.Contains(SmartAppControl.PolicyBlockedFragment, StringComparison.Ordinal)
             // HashcatTool.DevicesTimeoutMessage: hashcat -I hung on a driver or OpenCL runtime.
@@ -140,7 +178,12 @@ public sealed class FolderQueue
     /// <summary>The saved queue, or null when there is none or it cannot be read.</summary>
     public static FolderQueue? Load(string path)
     {
-        try { return File.Exists(path) ? JsonSerializer.Deserialize<FolderQueue>(File.ReadAllText(path), Json) : null; }
+        try
+        {
+            if (!File.Exists(path)) return null;
+            var q = JsonSerializer.Deserialize<FolderQueue>(File.ReadAllText(path), Json);
+            return q?.Items is null || q.Items.Any(i => i is null) ? null : q;
+        }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException) { return null; }
     }
 

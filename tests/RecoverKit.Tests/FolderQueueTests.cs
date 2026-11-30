@@ -31,6 +31,7 @@ public sealed class FolderQueueTests : IDisposable
         "a.zip" => new Detection { FilePath = path, TypeName = "ZIP", Target = Target() },
         "b.txt" => Detection.Fail(path, "Text", "Not a protected file."),
         "d.dat" => Detection.Fail(path, "Unknown", "Cannot open file: in use"),
+        "e.bad" => throw new InvalidDataException("damaged header"),
         _ => throw new IOException("locked by another process"),
     };
 
@@ -57,6 +58,50 @@ public sealed class FolderQueueTests : IDisposable
         Assert.Equal("Not a protected file.", q.Items[3].Message);
         Assert.Same(q.Items[0], q.Next());
     }
+
+    [Fact]
+    public void ScanGoesOnAfterAnyDetectionFailure()
+    {
+        var a = Touch("a.zip");
+        var e = Touch("e.bad");
+        var b = Touch(Path.Combine("sub", "b.txt"));
+        var q = FolderQueue.Scan(_dir, Fake, CancellationToken.None);
+        Assert.Equal([a, e, b], q.Items.Select(i => i.Path));
+        Assert.Equal([FolderItemState.Pending, FolderItemState.Unreadable, FolderItemState.NotProtected], q.Items.Select(i => i.State));
+        Assert.Equal("damaged header", q.Items[1].Message);
+    }
+
+    [Fact]
+    public void ScanIncludesHiddenFiles()
+    {
+        var a = Touch(".a.zip");
+        if (OperatingSystem.IsWindows()) File.SetAttributes(a, FileAttributes.Hidden);
+        var q = FolderQueue.Scan(_dir, p => new Detection { FilePath = p, Target = Target() }, CancellationToken.None);
+        Assert.Equal([a], q.Items.Select(i => i.Path));
+    }
+
+    [Fact]
+    public void ScanKeepsLinkedFilesAndDoesNotFollowLinkedFolders()
+    {
+        var a = Touch(Path.Combine("sub", "a.zip"));
+        var link = Path.Combine(_dir, "link.zip");
+        var loop = Path.Combine(_dir, "sub", "loop");
+        try
+        {
+            File.CreateSymbolicLink(link, a);
+            Directory.CreateSymbolicLink(loop, _dir);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return; // creating links is not permitted here (Windows without developer mode)
+        }
+        var q = FolderQueue.Scan(_dir, p => new Detection { FilePath = p, Target = Target() }, CancellationToken.None);
+        Assert.Equal([link, a], q.Items.Select(i => i.Path));
+    }
+
+    [Fact]
+    public void ScanOfMissingFolderThrows()
+        => Assert.Throws<DirectoryNotFoundException>(() => FolderQueue.Scan(Path.Combine(_dir, "missing"), Fake, CancellationToken.None));
 
     [Fact]
     public void ScanStopsWhenCancelled()
@@ -114,6 +159,8 @@ public sealed class FolderQueueTests : IDisposable
         Assert.True(FolderQueue.IsEnvironmentError(policy));
         Assert.True(FolderQueue.IsEnvironmentError(HashcatTool.DevicesTimeoutMessage(HashcatTool.DevicesTimeout)));
         Assert.False(FolderQueue.IsEnvironmentError("Cannot read file"));
+        Assert.False(FolderQueue.IsEnvironmentError("The helper did not start."));
+        Assert.False(FolderQueue.IsEnvironmentError("Step 2: the program did not start within the time."));
         Assert.False(FolderQueue.IsEnvironmentError(null));
         Assert.False(FolderQueue.IsEnvironmentError(""));
     }
@@ -147,6 +194,12 @@ public sealed class FolderQueueTests : IDisposable
         var path = Path.Combine(_dir, "folder-queue.json");
         Assert.Null(FolderQueue.Load(path));
         File.WriteAllText(path, "{ not json");
+        Assert.Null(FolderQueue.Load(path));
+        File.WriteAllText(path, "{ \"Folder\": \"x\", \"Items\": null, \"Position\": 0 }");
+        Assert.Null(FolderQueue.Load(path));
+        File.WriteAllText(path, "{ \"Folder\": \"x\", \"Items\": [null], \"Position\": 0 }");
+        Assert.Null(FolderQueue.Load(path));
+        File.WriteAllText(path, "null");
         Assert.Null(FolderQueue.Load(path));
     }
 

@@ -346,9 +346,12 @@ public sealed partial class HashcatTool
     /// did not start: usually antivirus software holding or blocking it (hashcat is often classed as a
     /// "hacking tool").
     /// </summary>
+    /// <summary>Start of <see cref="StartTimeoutMessage"/> when Smart App Control is not the cause.</summary>
+    internal const string StartTimeoutPrefix = "hashcat did not start within ";
+
     internal static string StartTimeoutMessage(string folder, TimeSpan timeout)
         => SmartAppControl.Current() == SmartAppControlState.On ? SmartAppControl.BlockedMessage
-         : $"hashcat did not start within {timeout.TotalSeconds:F0} s. Antivirus software may be scanning or blocking it: " +
+         : StartTimeoutPrefix + $"{timeout.TotalSeconds:F0} s. Antivirus software may be scanning or blocking it: " +
            $"allow the folder {folder} in your antivirus (and restore hashcat from its quarantine if it is there), then click Check again.";
 
     /// <summary>Part of <see cref="DevicesTimeoutMessage"/> that does not depend on the timeout.</summary>
