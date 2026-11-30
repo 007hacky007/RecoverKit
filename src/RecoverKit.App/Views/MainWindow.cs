@@ -142,7 +142,8 @@ public sealed partial class MainWindow : Window
             var files = e.DataTransfer.TryGetFiles()?.Select(f => f.TryGetLocalPath()).OfType<string>().ToArray() ?? [];
             if (files.Length == 0) return;
             if (files.Length > 1) { await Warn("Cannot process multiple files at once, please drop only one at a time."); return; }
-            await OpenFileAsync(files[0]);
+            if (Directory.Exists(files[0])) await OpenFolderAsync(files[0]);
+            else await OpenFileAsync(files[0]);
         });
 
         Opened += async (_, _) =>
@@ -158,6 +159,11 @@ public sealed partial class MainWindow : Window
                 var diagnostics = new DetailedBenchmarkWindow(_hashcat, _settings, _devices);
                 diagnostics.Show(this);
                 await diagnostics.DebugRunAsync(reportDirectory, Environment.GetEnvironmentVariable("RECOVERKIT_DETAILED_SECTIONS"));
+                Environment.Exit(0);
+            }
+            if (Environment.GetEnvironmentVariable("RECOVERKIT_FOLDER_TEST") is { Length: > 0 } testFolder)
+            {
+                await DebugFolderRunAsync(testFolder);
                 Environment.Exit(0);
             }
 #endif
@@ -213,6 +219,7 @@ public sealed partial class MainWindow : Window
         {
             Item(mac ? "Open..." : "_Open...", OpenDialog, new KeyGesture(Key.O, Platform.Cmd), idleOnly: true),
             Item(mac ? "Open As..." : "Open _As...", OpenAsDialog, idleOnly: true),
+            Item(mac ? "Open Folder..." : "Open _Folder...", OpenFolderDialog, idleOnly: true),
             new NativeMenuItemSeparator(),
             Item(mac ? "WPA-PMK Generator..." : "_WPA-PMK Generator", () => _ = RunGeneratorAsync(WizardMode.PmkGenerator), idleOnly: true),
             Item(mac ? "Dictionary Generator..." : "_Dictionary Generator", () => _ = RunGeneratorAsync(WizardMode.DictionaryGenerator), idleOnly: true),
@@ -392,6 +399,7 @@ public sealed partial class MainWindow : Window
         _filePane.Children.Add(_infoScroll);
 
         BuildLive();
+        BuildFolderStrip();
 
         _dropLayer = new Border { Background = Palette.PaneBrush, Child = _dropZone };
         _depsLayer = new Border { Background = Palette.PaneBrush, IsVisible = false };
@@ -865,6 +873,7 @@ public sealed partial class MainWindow : Window
         SetRunning(true);
         ResetStatus();
         HideLive();
+        HideFolderStrip();
         _generatorView = true;
         UpdatePane();
         Line();
@@ -966,6 +975,7 @@ public sealed partial class MainWindow : Window
 
     private async Task ShowDetectionAsync(Detection det)
     {
+        HideFolderStrip();
         _current = det;
         DebugLog.Info($"Detected {det.FilePath}: type={det.TypeName}, format={det.Target?.FormatId}, modes={string.Join(",", det.Target?.Modes ?? [])}, " +
                       $"protection={det.Target?.Protection}, message={det.Message}");
@@ -994,11 +1004,11 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Shows a detection result: file card and the details in the log. False when there is nothing to attack.</summary>
-    private bool ShowDetectionInfo(Detection det)
+    private bool ShowDetectionInfo(Detection det, bool clear = true)
     {
         _current = det;
         Title = $"{AppName} - {Path.GetFileName(det.FilePath)}";
-        ClearInfo();
+        if (clear) ClearInfo();
         ResetStatus();
         HideLive();
         _fileCard.Show(det);
@@ -1178,11 +1188,19 @@ public sealed partial class MainWindow : Window
         return ScenarioParser.LoadDefault();
     }
 
-    private async Task RunAsync(IReadOnlyList<AttackSpec> steps, SessionState? resume, string? badge = null)
+    /// <summary>True when the last <see cref="RunAsync"/> ended because hashcat could not be started (a Win32 or policy error).</summary>
+    private bool _runStartFailed;
+
+    /// <summary>
+    /// Attacks the current file. <paramref name="unattended"/> (folder mode) shows no password-found window,
+    /// copies nothing to the clipboard, does not open the Dependencies page and leaves the GPU power limit to the caller.
+    /// </summary>
+    private async Task<SessionResult> RunAsync(IReadOnlyList<AttackSpec> steps, SessionState? resume, string? badge = null, bool unattended = false)
     {
         var det = _current!;
         var target = det.Target!;
         _cts = new CancellationTokenSource();
+        _runStartFailed = false;
         SetRunning(true);
         ResetStatus();
         BeginLive(steps, resume is not null ? "Resumed" : badge ?? (steps.Count == 1 ? ChipLabel(steps[0]) : $"{steps.Count} steps"));
@@ -1190,7 +1208,7 @@ public sealed partial class MainWindow : Window
         Line(resume is null ? "Attack started." : "Continuing interrupted attack.", bold: true);
         if (_settings.PreventScreensaver) Platform.KeepAwake(true);
 
-        var session = new RecoverySession(_hashcat, _settings) { Devices = _devices };
+        var session = new RecoverySession(_hashcat, _settings) { Devices = _devices, CallerOwnsPowerLimit = unattended };
         session.ConfirmElevation = r => Dispatcher.UIThread.InvokeAsync(() => PowerLimitWindow.AskAsync(this, r));
         session.Log += (k, m) => Log(k, m);
         session.StepStarted += (i, n, desc, ks) => Dispatcher.UIThread.Post(() =>
@@ -1205,7 +1223,7 @@ public sealed partial class MainWindow : Window
         // The UI timer picks up the newest status (at most 8 times a second).
         session.Status += s => _latest = s;
         session.Thermal += e => Dispatcher.UIThread.Post(() => OnThermal(e));
-        var recorder = HistoryRecorder.Attach(session, _settings, _history, target, det.FilePath, folderMode: false, _devices);
+        var recorder = HistoryRecorder.Attach(session, _settings, _history, target, det.FilePath, folderMode: unattended, _devices);
 
         SessionResult result;
         var token = _cts.Token;
@@ -1216,6 +1234,7 @@ public sealed partial class MainWindow : Window
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidOperationException)
         {
             result = new SessionResult { Outcome = SessionOutcome.Error, Error = ex.Message };
+            _runStartFailed = ex is System.ComponentModel.Win32Exception || SmartAppControl.IsPolicyBlock(ex);
         }
         finally
         {
@@ -1230,7 +1249,7 @@ public sealed partial class MainWindow : Window
             _settings.Save();
         }
         recorder?.Finish(result);
-        if (_closeConfirmed) return;   // the window is closing; nothing more to show
+        if (_closeConfirmed) return result;   // the window is closing; nothing more to show
         FinishLive(result);
         if (result.Passwords.Count > 0 && result.Outcome is SessionOutcome.Error or SessionOutcome.Stopped)
         {
@@ -1255,7 +1274,7 @@ public sealed partial class MainWindow : Window
                 Log(LogKind.Success, result.Outcome == SessionOutcome.FoundInCache ? "Previously recovered password(s):" : "Password found:");
                 foreach (var p in result.Passwords) Write((p.Length == 0 ? "(empty)" : p) + "\n", Palette.SuccessBrush, true, 18, log: false);
                 DebugLog.Info($"Outcome {result.Outcome}: {result.Passwords.Count} password(s), lengths " + string.Join(",", result.Passwords.Select(x => x.Length)));
-                if (result.Passwords.Count > 0)
+                if (result.Passwords.Count > 0 && !unattended)
                 {
                     if (result.Passwords[0].Length > 0 && await CopyAsync(result.Passwords[0])) Line("Password copied to the clipboard.", Palette.DimBrush);
                     string pw0 = result.Passwords[0];
@@ -1270,7 +1289,7 @@ public sealed partial class MainWindow : Window
                     Write(k1, Palette.DimBrush, log: false);
                     Line(" (found by key search; the password above derives the same key, so it opens the document).", Palette.DimBrush);
                 }
-                if (result.Outcome == SessionOutcome.FoundInCache) WriteLink("Clear password cache", ClearPasswordCacheForCurrent);
+                if (result.Outcome == SessionOutcome.FoundInCache && !unattended) WriteLink("Clear password cache", ClearPasswordCacheForCurrent);
                 if (_settings.AutoDecrypt && result.Outcome == SessionOutcome.Found && result.Passwords.Count > 0)
                     AutoDecrypt(det, result.Passwords[0]);
                 Execute(_settings.ExecuteOnSuccess);
@@ -1303,7 +1322,8 @@ public sealed partial class MainWindow : Window
             case SessionOutcome.Stopped:
                 ResetStatus();
                 Line();
-                Log(LogKind.Warning, "Attack was interrupted by user. Open the same file again to continue it.");
+                Log(LogKind.Warning, unattended ? "Attack was interrupted by user. Open the same folder again to continue it."
+                    : "Attack was interrupted by user. Open the same file again to continue it.");
                 break;
             default:
                 ResetStatus();
@@ -1311,12 +1331,13 @@ public sealed partial class MainWindow : Window
                 Log(LogKind.Error, "Attack was interrupted because of an error: " + result.Error);
                 Execute(_settings.ExecuteOnFail);
                 // The CPU runtime row exists only where RecoverKit can install it (Windows).
-                if (CpuRuntime.IsSupportedPlatform
+                if (!unattended && CpuRuntime.IsSupportedPlatform
                     && (result.Error?.StartsWith(HashcatRunner.NoCpuDeviceMessage, StringComparison.Ordinal) == true
                         || result.Error?.Contains("No OpenCL, HIP or CUDA compatible platform", StringComparison.OrdinalIgnoreCase) == true))
                     Dispatcher.UIThread.Post(() => _ = ShowDependenciesAsync(DepsTrigger.NeedCpu));
                 break;
         }
+        return result;
     }
 
     /// <summary>Shows a weak protection that can be undone right away: its password and a save link.</summary>
@@ -1374,6 +1395,7 @@ public sealed partial class MainWindow : Window
 
     private void StopAttack()
     {
+        if (_folderActive) _folderStop = true;
         if (_cts is null) return;
         Line("Please wait while stopping attack...", Palette.DimBrush);
         _cts.Cancel();
@@ -1650,13 +1672,14 @@ public sealed partial class MainWindow : Window
 
     private async void OnClosing(object? sender, WindowClosingEventArgs e)
     {
-        if (_cts is not null && !_closeConfirmed)
+        if ((_cts is not null || _folderActive) && !_closeConfirmed)
         {
             e.Cancel = true;
             if (!await Msg.Ask(this, "An attack is running. Stop it and exit?\n(It can be continued later.)")) return;
             _closeConfirmed = true;
+            _folderStop = true;
             _cts?.Cancel();
-            for (int i = 0; i < 100 && _cts is not null; i++) await Task.Delay(100);
+            for (int i = 0; i < 100 && (_cts is not null || _folderActive); i++) await Task.Delay(100);
             Close();
             return;
         }

@@ -60,6 +60,21 @@ public sealed class FolderQueueTests : IDisposable
     }
 
     [Fact]
+    public void ScanReportsProgress()
+    {
+        Touch("a.zip");
+        Touch(Path.Combine("sub", "b.txt"));
+        var seen = new List<(int, int)>();
+        FolderQueue.Scan(_dir, Fake, CancellationToken.None, new SyncProgress(seen.Add));
+        Assert.Equal([(0, 2), (1, 2), (2, 2)], seen);
+    }
+
+    private sealed class SyncProgress(Action<(int, int)> report) : IProgress<(int Done, int Total)>
+    {
+        public void Report((int Done, int Total) value) => report(value);
+    }
+
+    [Fact]
     public void ScanGoesOnAfterAnyDetectionFailure()
     {
         var a = Touch("a.zip");

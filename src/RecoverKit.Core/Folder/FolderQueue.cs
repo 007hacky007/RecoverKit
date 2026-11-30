@@ -38,8 +38,9 @@ public sealed class FolderQueue
     /// <summary>
     /// Every file under <paramref name="folder"/> (subfolders included), in path order, classified by
     /// <paramref name="detect"/>: Pending when it has a target, NotProtected when not, Unreadable when it cannot be read.
+    /// <paramref name="progress"/> gets (files checked, files found) before each file and at the end.
     /// </summary>
-    public static FolderQueue Scan(string folder, Func<string, Detection> detect, CancellationToken ct)
+    public static FolderQueue Scan(string folder, Func<string, Detection> detect, CancellationToken ct, IProgress<(int Done, int Total)>? progress = null)
     {
         var files = Files(folder, ct);
         files.Sort(StringComparer.OrdinalIgnoreCase);
@@ -47,6 +48,7 @@ public sealed class FolderQueue
         foreach (var file in files)
         {
             ct.ThrowIfCancellationRequested();
+            progress?.Report((queue.Items.Count, files.Count));
             var item = new FolderItem { Path = file };
             try
             {
@@ -77,6 +79,7 @@ public sealed class FolderQueue
             }
             queue.Items.Add(item);
         }
+        progress?.Report((files.Count, files.Count));
         return queue;
     }
 

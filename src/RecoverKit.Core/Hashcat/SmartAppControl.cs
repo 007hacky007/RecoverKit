@@ -40,7 +40,7 @@ public static class SmartAppControl
     };
 
     /// <summary>Windows refused to start the program because of an application control policy.</summary>
-    internal static bool IsPolicyBlock(Exception? ex)
+    public static bool IsPolicyBlock(Exception? ex)
     {
         for (; ex is not null; ex = ex.InnerException)
             if (ex is Win32Exception { NativeErrorCode: PolicyViolation or DisabledByPolicy })

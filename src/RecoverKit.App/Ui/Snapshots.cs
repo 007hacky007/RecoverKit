@@ -44,6 +44,11 @@ internal static class Snapshots
             await WordlistSnapshots.RunAsync(main, dir);
             Environment.Exit(0);
         }
+        if (Environment.GetEnvironmentVariable("RECOVERKIT_SNAPSHOT_ONLY") == "folder")
+        {
+            await FolderSnapshotAsync(main, dir);
+            Environment.Exit(0);
+        }
         if (Environment.GetEnvironmentVariable("RECOVERKIT_SNAPSHOT_ONLY") == "history")
         {
             await HistorySnapshotAsync(main, dir);
@@ -190,6 +195,49 @@ internal static class Snapshots
         w.DebugSelect(4);
         await Save(w, Path.Combine(dir, $"history-notfound-{Theme ?? "system"}.png"));
         w.Close();
+    }
+
+    /// <summary>The folder setup window, the read-only folder list and the main window's folder strip, with a made-up folder.</summary>
+    private static async Task FolderSnapshotAsync(MainWindow main, string dir)
+    {
+        string theme = Theme ?? "system";
+        RecoverKit.Core.Folder.FolderQueue Queue()
+        {
+            const string root = "/Users/example/Archives";
+            var q = new RecoverKit.Core.Folder.FolderQueue { Folder = root };
+            void Add(string name, string? format, RecoverKit.Core.Folder.FolderItemState state, string? message = null)
+                => q.Items.Add(new() { Path = Path.Combine(root, name), Format = format, State = state, Message = message, FileKey = "k-" + name });
+            Add("2023/invoice-march.pdf", "Adobe PDF 1.7", RecoverKit.Core.Folder.FolderItemState.Found);
+            Add("2023/notes.txt", "Text file", RecoverKit.Core.Folder.FolderItemState.NotProtected, "The file is not password protected.");
+            Add("backup.zip", "ZIP (WinZip AES-256)", RecoverKit.Core.Folder.FolderItemState.NotFound);
+            Add("broken.7z", null, RecoverKit.Core.Folder.FolderItemState.Unreadable, "Cannot open file: The file is in use by another process.");
+            Add("Quarterly-report.docx", "MS Office 2007 document", RecoverKit.Core.Folder.FolderItemState.Pending);
+            Add("photos.7z", "7-Zip", RecoverKit.Core.Folder.FolderItemState.Pending);
+            Add("scans/contract.pdf", "Adobe PDF 2.0", RecoverKit.Core.Folder.FolderItemState.Pending);
+            Add("scans/old.xls", "MS Office 97-2003 document", RecoverKit.Core.Folder.FolderItemState.Error, "Unsupported encryption header.");
+            return q;
+        }
+        var settings = Settings.Load();
+        settings.DontUsePasswordCache = true;
+        var setupQueue = Queue();
+        foreach (var i in setupQueue.Items.Where(i => i.State != RecoverKit.Core.Folder.FolderItemState.NotProtected && i.State != RecoverKit.Core.Folder.FolderItemState.Unreadable))
+            i.State = RecoverKit.Core.Folder.FolderItemState.Pending;
+        var setup = new FolderWindow(setupQueue.Folder, settings, ScenarioParser.LoadDefault(), (_, _) => Task.FromResult<List<AttackSpec>?>(null), setupQueue);
+        setup.Show(main);
+        await Save(setup, Path.Combine(dir, $"folder-setup-{theme}.png"));
+        setup.Close();
+
+        var queue = Queue();
+        var list = new FolderWindow(queue, _ => "Kaja1987") { CurrentPath = queue.Items[4].Path };
+        list.Show(main);
+        list.Refresh(queue.Items[4].Path);
+        await Save(list, Path.Combine(dir, $"folder-list-{theme}.png"));
+        list.Close();
+
+        main.Width = 760;
+        main.Height = 620;
+        await Task.Delay(2500);   // hashcat detection
+        await main.DebugFolderStripAsync(queue, queue.Items[4], async name => await Save(main, Path.Combine(dir, $"folder-main-{name}-{theme}.png")));
     }
 
     internal static async Task Save(Window w, string path)
