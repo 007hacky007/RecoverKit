@@ -41,6 +41,21 @@ public sealed class HashcatStatus
     public double TotalSpeed => Devices.Sum(d => d.Speed);
     public double Fraction => ProgressTotal > 0 ? (double)ProgressDone / ProgressTotal : Status is 5 or 6 ? 1 : 0;
 
+    /// <summary>
+    /// What hashcat is working on: the mask or the wordlist (and rules), as its status reports it. hashcat
+    /// does not report single candidates in its JSON status, so this never shows invented passwords.
+    /// When a step feeds hashcat through stdin, hashcat reports no real base, so the step label stands in.
+    /// </summary>
+    public static string TryingText(HashcatStatus s, string? stepLabel)
+    {
+        static string Short(string v) => v.Contains('/') || v.Contains('\\') ? Path.GetFileName(v) : v;
+        bool piped = s.GuessBase.Equals("stdin", StringComparison.OrdinalIgnoreCase) || s.GuessBase.Equals("pipe", StringComparison.OrdinalIgnoreCase);
+        var b = piped ? stepLabel ?? "" : Short(s.GuessBase);
+        if (s.GuessMod is { Length: > 0 } m) b = b.Length > 0 ? $"{b} + {Short(m)}" : Short(m);
+        if (s.MaskLength is int ml && ml > 0) b = b.Length > 0 ? $"{b} ({ml})" : $"{ml} characters";
+        return b.Length > 0 ? b : s.StatusText;
+    }
+
     public string StatusText => Status switch
     {
         0 => "Initializing",

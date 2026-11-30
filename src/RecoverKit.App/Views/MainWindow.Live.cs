@@ -223,7 +223,7 @@ public sealed partial class MainWindow
             _liveDevices.Text = "Running on: " + string.Join("; ", s.Devices.Select(d => d.Name.Length > 0 ? d.Name : $"Device #{d.Id}")) + ".";
         _ring.Value = Math.Clamp(s.Fraction, 0, 1);
         double speed = s.TotalSpeed;
-        _tickerText.Text = TryingText(s);
+        _tickerText.Text = HashcatStatus.TryingText(s, _stepLabel);
         _sparkSpeed.Text = Fmt.Speed(speed);
         if (_thermal?.State == ThermalState.Paused) return;
         _ringPct.Text = $"{Math.Floor(s.Fraction * 100):0}%";

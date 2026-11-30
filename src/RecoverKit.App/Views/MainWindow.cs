@@ -1159,6 +1159,7 @@ public sealed partial class MainWindow : Window
         {
             _stepStarted = DateTime.Now;
             _stepKeyspace = ks;
+            _stepLabel = desc;
             _progress.Snap(0);
             _curPassword.Text = "starting...";
             OnStepStarted(i, n, desc);
@@ -1346,7 +1347,7 @@ public sealed partial class MainWindow : Window
         ToolTip.SetTip(_curSpeed, "Average: " + (elapsed > 1 ? Fmt.FullSpeed((s.ProgressDone - s.ResumedFrom) / elapsed) : Fmt.FullSpeed(speed)));
         long remaining = Math.Max(0, s.ProgressTotal - s.ProgressDone);
         _estTime.Text = s.Status == 3 && speed > 0 ? Fmt.Duration(remaining / speed) : s.StatusText;
-        _curPassword.Text = TryingText(s);
+        _curPassword.Text = HashcatStatus.TryingText(s, _stepLabel);
         _tested.Text = Fmt.Count(s.ProgressDone);
         ToolTip.SetTip(_tested, $"{Fmt.Count(s.ProgressDone)} of {Fmt.Count(s.ProgressTotal)} ({s.Fraction:P1}) in this step");
         _progress.Value = Math.Clamp(s.Fraction, 0, 1);
@@ -1369,21 +1370,11 @@ public sealed partial class MainWindow : Window
         return temps.Count > 0 ? temps.Max() : -1;
     }
 
-    /// <summary>
-    /// What hashcat is working on: the mask or the wordlist (and rules), as its status reports it. hashcat
-    /// does not report single candidates in its JSON status, so this never shows invented passwords.
-    /// </summary>
-    internal static string TryingText(HashcatStatus s)
-    {
-        static string Short(string v) => v.Contains('/') || v.Contains('\\') ? Path.GetFileName(v) : v;
-        var b = Short(s.GuessBase);
-        if (s.GuessMod is { Length: > 0 } m) b = b.Length > 0 ? $"{b} + {Short(m)}" : Short(m);
-        if (s.MaskLength is int ml && ml > 0) b = b.Length > 0 ? $"{b} ({ml})" : $"{ml} characters";
-        return b.Length > 0 ? b : s.StatusText;
-    }
+    private string? _stepLabel;
 
     private void ResetStatus()
     {
+        _stepLabel = null;
         foreach (var l in new[] { _curPassword, _estTime, _curSpeed, _tested }) { l.Text = "-"; ToolTip.SetTip(l, null); }
         _progress.Snap(0);
         _progress.Fill = Palette.AccentBrush;
