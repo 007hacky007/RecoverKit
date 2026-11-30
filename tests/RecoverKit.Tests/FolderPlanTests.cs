@@ -90,4 +90,39 @@ public sealed class FolderPlanTests
         Assert.False(FolderPlan.SameSteps([Dictionary], [Mask]));
         Assert.False(FolderPlan.SameSteps([Dictionary, Mask], [Mask, Dictionary]));
     }
+    private static AttackSpec Planned(DictionaryKernelPass pass) { var s = Dictionary; s.DictionaryKernel = pass; return s; }
+
+    [Fact]
+    public void SameStepsMatchesASessionThePlannerSplit()
+    {
+        var split = new List<AttackSpec>
+        {
+            Mask,
+            Planned(new DictionaryKernelPass { Optimized = true, Pass = 1 }),
+            Planned(new DictionaryKernelPass { Optimized = false, Pass = 2 }),
+        };
+        Assert.True(FolderPlan.SameSteps(split, [Mask, Dictionary]));
+        Assert.True(FolderPlan.SameSteps([Mask, Dictionary], split));
+        var rescued = new List<AttackSpec>
+        {
+            Known(2), Mask,
+            Planned(new DictionaryKernelPass { Optimized = false }),
+            Planned(new DictionaryKernelPass { Pass = 3, RuleExpanded = true }),
+        };
+        Assert.True(FolderPlan.SameSteps(rescued, [Known(4), Mask, Dictionary]));
+    }
+
+    [Fact]
+    public void SameStepsStillSeesADifferentList()
+    {
+        var split = new List<AttackSpec>
+        {
+            Mask,
+            Planned(new DictionaryKernelPass { Optimized = true, Pass = 1 }),
+            Planned(new DictionaryKernelPass { Optimized = false, Pass = 2 }),
+        };
+        Assert.False(FolderPlan.SameSteps(split, [Mask, Dictionary, Dictionary]));
+        Assert.False(FolderPlan.SameSteps(split, [Mask]));
+        Assert.False(FolderPlan.SameSteps(split, [Dictionary, Mask]));
+    }
 }

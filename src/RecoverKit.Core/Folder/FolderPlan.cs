@@ -33,8 +33,17 @@ public static class FolderPlan
         return steps.Select(s => { var c = s.Clone(); c.DictionaryKernel = null; return c; }).ToList();
     }
 
-    /// <summary>True when both lists run the same steps, ignoring labelled ones (the known passwords step, whose count changes).</summary>
+    /// <summary>
+    /// True when both lists run the same steps, ignoring labelled ones (the known passwords step, whose count
+    /// changes) and the passes the dictionary planner added after a step it split (the pure long-word pass
+    /// and the expanded rules passes), so a saved session the planner expanded still matches its folder steps.
+    /// </summary>
     public static bool SameSteps(IReadOnlyList<AttackSpec> a, IReadOnlyList<AttackSpec> b)
-        => a.Where(s => s.Label is null).Select(s => s.Describe())
-            .SequenceEqual(b.Where(s => s.Label is null).Select(s => s.Describe()), StringComparer.Ordinal);
+        => Compared(a).SequenceEqual(Compared(b), StringComparer.Ordinal);
+
+    private static IEnumerable<string> Compared(IEnumerable<AttackSpec> steps)
+        => steps.Where(s => s.Label is null && !PlannerAdded(s)).Select(s => s.Describe());
+
+    /// <summary>A pass DictionaryKernelPlanner appended after the first pass of the step it came from.</summary>
+    private static bool PlannerAdded(AttackSpec s) => s.DictionaryKernel is { Pass: 2 } or { RuleExpanded: true };
 }
