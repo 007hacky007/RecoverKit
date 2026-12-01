@@ -3,25 +3,38 @@
 All notable changes to RecoverKit. Downloads are on the
 [releases page](https://github.com/007hacky007/RecoverKit/releases).
 
-## [Unreleased]
+## [1.11.0] - 2026-12-01
+
+**Intel Arc users:** RecoverKit now reads the GPU temperature of Intel Arc cards on Windows, so the
+GPU temperature limit works on them. This is the first version of Intel support and it has not been
+tried on every driver yet. If the temperature stays empty, the debug log (Help > Open debug log
+folder) shows which Intel interface was tried and why it failed; please send that log.
 
 ### Added
-- Folder mode: a "Skip file" button moves to the next file and keeps the file's progress. The folder
-  setup has "Give up on a file after [h] hours [m] minutes" (off by default, remembered). Time spent
-  on a file carries over when a folder run is stopped and continued. Skipped files show the reason
-  and are not retried when the folder is continued.
-- Repeat check: attacks that already ran to the end on the same file are skipped with a log line
-  and shown as skipped steps in the attack history, and a file whose chosen attacks all failed before is not attacked ("already tried" in the folder
-  list). "Repeat attacks that already failed on this file" in the wizard and folder setup turns it
-  off. A notice lists earlier failed attacks that used other settings. Needs attack history.
-- Intel Arc on Windows: GPU temperature (plus power and fan when readable) through Intel's Graphics
-  Control Library or Level Zero from the Arc driver. It feeds the temperature limit, the live view,
-  Preferences and the benchmark report. With several GPUs the limit watches the hottest one.
+- Folder mode: a "Skip file" button stops the current file and moves to the next one. The file keeps
+  its progress, so attacking it later continues where it stopped.
+- Folder mode: "Give up on a file after [h] hours [m] minutes" in the folder setup (off by default,
+  remembered for the next folder). The time spent on a file still counts after the folder run is
+  stopped and continued. Skipped files are listed with the reason and are not retried when the folder
+  is continued.
+- Attacks that already ran to the end on the same file without finding the password are skipped by
+  default, with a log line saying when they ran. Only attacks the engine finished completely count:
+  a stopped attack never does, and a changed dictionary or rules file counts as a new attack. A file
+  whose chosen attacks all failed before is not attacked ("already tried" in the folder list). Tick
+  "Repeat attacks that already failed on this file" in the wizard or the folder setup to run them
+  anyway. Needs attack history (on by default).
+- When a file was tried before with other attacks, the log lists them with their dates.
+- Intel Arc on Windows: GPU temperature, and power and fan when the driver reports them, through
+  Intel's Graphics Control Library or Level Zero from the Arc driver. They feed the temperature limit,
+  the live view, Preferences and the benchmark report ("GPU sensors" line). With several GPUs, for
+  example NVIDIA plus Arc, the temperature limit watches the hottest one.
 
 ### Fixed
-- Benchmark rows showed "not measured" when the GPU temperature limit, duty cycle or power limit was
-  on. They are now measured with a short timed attack that respects those limits, and rows say when
-  the temperature limit paused the GPU or the duty cycle limited it.
+- With the GPU temperature limit, duty cycle or power limit on, the benchmark showed "not measured"
+  for 7-Zip, KeePass, Android backup, PDF R5, OpenDocument, crypto wallets and TrueCrypt RIPEMD-160.
+  These formats are now measured with a short timed attack that respects those limits.
+- Benchmark rows say when the temperature limit paused the GPU (how often, for how long, hottest
+  temperature) or when the duty cycle limited the rate.
 
 ## [1.10.0] - 2026-11-30
 
@@ -456,6 +469,7 @@ First release, for Windows.
 - Guaranteed 40-bit key search for Office 97-2003 and early PDF files.
 - Benchmark with an HTML report, word list and Wi-Fi table generators, and update checks on request.
 
+[1.11.0]: https://github.com/007hacky007/RecoverKit/releases/tag/v1.11.0
 [1.10.0]: https://github.com/007hacky007/RecoverKit/releases/tag/v1.10.0
 [1.9.1]: https://github.com/007hacky007/RecoverKit/releases/tag/v1.9.1
 [1.8.0]: https://github.com/007hacky007/RecoverKit/releases/tag/v1.8.0
