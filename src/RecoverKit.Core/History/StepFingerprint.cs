@@ -14,7 +14,16 @@ public sealed record ExhaustedStep(string Fingerprint, string Description, DateT
 /// </summary>
 public static class StepFingerprint
 {
-    /// <summary>Bump when code that generates candidates (masks, combinators, rule presets) changes what it tests.</summary>
+    /// <summary>
+    /// Bump when code that generates candidates changes what a step tests. The fingerprint hashes the step's fields, the
+    /// charset <see cref="Charsets.Build"/> makes for brute force and the contents of dictionaries and rule files, but
+    /// not the code around them. A bump is needed when any of these change:
+    /// the <see cref="Charsets"/> tables used for masks and keyspaces (the built-in ?l ?u ?d ?s ?h ?H ?a ?b sets);
+    /// a format's maximum password length (<c>HashTarget.MaxPasswordLength</c>, which clamps brute-force lengths; the
+    /// fingerprint has no target, so it cannot see it);
+    /// the candidate generators (<see cref="Generators"/>, masks, combinators, the long-word and rule-length passes);
+    /// how rule presets resolve to rule files or which built-in rules a preset without a file applies.
+    /// </summary>
     public const int CandidateEngineVersion = 1;
 
     /// <summary>Only attacks with a defined, repeatable candidate set; key searches and Stay attacks are not.</summary>
@@ -26,8 +35,12 @@ public static class StepFingerprint
     /// rules presets that use a rule file are hashed by that file's content, the others by name plus the engine version.
     /// </summary>
     public static string Of(AttackSpec s, PlannerContext context, Func<string, string?> fileHash)
+        => Of(s, context, fileHash, Charsets.Build);
+
+    /// <summary><see cref="Of(AttackSpec, PlannerContext, Func{string, string?})"/> with the brute-force charset builder given (for tests).</summary>
+    internal static string Of(AttackSpec s, PlannerContext context, Func<string, string?> fileHash, Func<AttackSpec, string> charset)
     {
-        try { return Compute(s, context, fileHash); }
+        try { return Compute(s, context, fileHash, charset); }
         catch (Exception e) when (e is AttackPlanException or ArgumentException or IOException or NotSupportedException or UnauthorizedAccessException)
         {
             return "";
@@ -65,7 +78,7 @@ public static class StepFingerprint
         }
     }
 
-    private static string Compute(AttackSpec s, PlannerContext context, Func<string, string?> fileHash)
+    private static string Compute(AttackSpec s, PlannerContext context, Func<string, string?> fileHash, Func<AttackSpec, string> charset)
     {
         if (!Eligible(s)) return "";
         var buffer = new MemoryStream();
@@ -81,6 +94,9 @@ public static class StepFingerprint
             w.WriteBoolean("useUserCharset", s.UseUserCharset);
             w.WriteString("userCharset", s.UserCharset);
             w.WriteString("alphabet", s.Alphabet);
+            // The characters brute force actually tries, so a change to the charset tables never matches an old run.
+            if (s.Kind == AttackKind.BruteForce) w.WriteString("charset", charset(s));
+            else w.WriteNull("charset");
             w.WriteNumber("min", s.MinLength);
             w.WriteNumber("max", s.MaxLength);
             w.WriteString("mask", s.Mask);

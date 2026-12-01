@@ -75,6 +75,18 @@ public sealed class StepFingerprintTests
     }
 
     [Fact]
+    public void BuiltBruteForceCharsetChangesIt()
+    {
+        // A change to the charset tables (same spec fields, other characters tried) must not match an earlier run.
+        var s = new AttackSpec { Kind = AttackKind.BruteForce, Smalls = true, Alphabet = "Czech/Slovak", MinLength = 1, MaxLength = 4 };
+        string real = StepFingerprint.Of(s, Ctx, Hash);
+        Assert.Equal(real, StepFingerprint.Of(s, Ctx, Hash, Charsets.Build));
+        Assert.NotEqual(real, StepFingerprint.Of(s, Ctx, Hash, a => Charsets.Build(a) + "q"));
+        // Other kinds do not build a charset.
+        Assert.Equal(StepFingerprint.Of(Mask(), Ctx, Hash), StepFingerprint.Of(Mask(), Ctx, Hash, _ => "x"));
+    }
+
+    [Fact]
     public void DictionaryContentChangesIt() =>
         Assert.NotEqual(StepFingerprint.Of(Dict(), Ctx, _ => "a"), StepFingerprint.Of(Dict(), Ctx, _ => "b"));
 
