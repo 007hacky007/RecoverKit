@@ -18,7 +18,7 @@ public sealed partial class RecoverySession
         string key = SessionState.KeyFor(target);
         if (resume is not null && resume.Key != key)
             return new SessionResult { Outcome = SessionOutcome.Error, Error = "The 7z archive changed. Start a new attack instead of resuming." };
-        var state = resume ?? new SessionState { FilePath = filePath, Key = key, Modes = [], Steps = steps.ToList() };
+        var state = resume ?? NewState(filePath, key, [], steps, planPending: false);
         for (int i = state.StepIndex; i < state.Steps.Count; i++)
             if (state.Steps[i].Kind is not (AttackKind.BruteForce or AttackKind.Mask or AttackKind.Dictionary) ||
                 state.Steps[i] is { Kind: AttackKind.Dictionary, Rules: not RulesPreset.AsIs })
@@ -71,7 +71,9 @@ public sealed partial class RecoverySession
                     SessionState.Delete(settings, key);
                     return new SessionResult { Outcome = SessionOutcome.Found, Passwords = result.Passwords };
                 }
-                state.StepIndex = si + 1; state.Restorable = false; state.Save(settings);
+                state.StepIndex = si + 1; state.Restorable = false;
+                if (result.Outcome == RunOutcome.Exhausted) ConfirmEngineEnd(state, si);
+                else state.Save(settings);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             { state.Save(settings); return new SessionResult { Outcome = SessionOutcome.Stopped }; }

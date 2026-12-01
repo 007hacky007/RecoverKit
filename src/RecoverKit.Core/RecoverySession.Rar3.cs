@@ -22,7 +22,7 @@ public sealed partial class RecoverySession
         if (target.Rar3File!.Method != 0x30 && !RkNative.Available)
             return new SessionResult { Outcome = SessionOutcome.Error, Error = "Compressed RAR 3 files larger than hashcat's limit need RecoverKit's native RAR decoder. Rebuild or reinstall the native library." };
         string key = SessionState.KeyFor(target);
-        var state = resume ?? new SessionState { Key = key, FilePath = filePath, Steps = steps.ToList() };
+        var state = resume ?? NewState(filePath, key, [], steps, planPending: false);
         const int possibleLimit = 64;
         using var possibleStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         ct = possibleStop.Token;
@@ -132,7 +132,10 @@ public sealed partial class RecoverySession
                 File.Delete(Rar3DictionaryRestore(session));
                 state.StepIndex = i + 1;
                 state.Restorable = false;
-                state.Save(settings);
+                // A possible password (from this or an earlier step: duplicates are not added twice) may be the right one.
+                if (result.Outcome == RunOutcome.Exhausted && state.Rar3PossiblePasswords.Count == 0 && state.Rar3UnconfirmedReason is null)
+                    ConfirmEngineEnd(state, i);
+                else state.Save(settings);
                 Log?.Invoke(LogKind.Info, $"Step {i + 1} finished, no password was confirmed.");
             }
             if (state.Rar3PossiblePasswords.Count > 0 || state.Rar3UnconfirmedReason is not null)

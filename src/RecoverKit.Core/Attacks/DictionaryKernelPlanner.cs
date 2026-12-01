@@ -49,7 +49,12 @@ internal static class DictionaryKernelPlanner
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 { log?.Invoke("Performance profile is unavailable; using preferences."); }
             }
-            for (int i = 0; i < state.Steps.Count; i++)
+            // Every step added while planning input step i (the step, its passes, its rescued extras) comes from
+            // the same user step. The iterator section runs after each pass, including after "continue".
+            bool keepOrigins = state.StepOrigins.Count == state.Steps.Count;
+            var origins = new List<int>();
+            void Origins(int i) { while (keepOrigins && origins.Count < steps.Count) origins.Add(state.StepOrigins[i]); }
+            for (int i = 0; i < state.Steps.Count; Origins(i), i++)
             {
                 ct.ThrowIfCancellationRequested();
                 var spec = state.Steps[i];
@@ -114,6 +119,7 @@ internal static class DictionaryKernelPlanner
                 AddRescued();
             }
             state.Steps = steps;
+            state.StepOrigins = keepOrigins ? origins : [];
             state.DictionaryPlanPending = false;
             state.Save(settings);
         }

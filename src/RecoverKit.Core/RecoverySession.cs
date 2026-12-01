@@ -52,7 +52,30 @@ public sealed class SessionState
     public string? Rar3UnconfirmedReason { get; set; }
     public List<PossiblePassword> Rar3PossiblePasswords { get; set; } = new();
     public List<string> WpaPasswords { get; set; } = new();
+    /// <summary>The steps as the user chose them, before the planner split any. Empty in older sessions.</summary>
+    public List<AttackSpec> UserSteps { get; set; } = new();
+    /// <summary>Parallel to <see cref="Steps"/>: the index in <see cref="UserSteps"/> each step came from. Empty in older sessions.</summary>
+    public List<int> StepOrigins { get; set; } = new();
+    /// <summary>Indices into <see cref="Steps"/> that the engine itself ran to the end without a find.</summary>
+    public List<int> ConfirmedParts { get; set; } = new();
     public DateTime SavedUtc { get; set; }
+
+    /// <summary>
+    /// Records that the engine finished part <paramref name="stateIndex"/> of <see cref="Steps"/> without a find.
+    /// True (once) when every part of its user step is now finished. Never true for sessions without origins.
+    /// </summary>
+    internal bool ConfirmPart(int stateIndex, out int userIndex)
+    {
+        userIndex = -1;
+        if (StepOrigins.Count != Steps.Count || stateIndex < 0 || stateIndex >= Steps.Count) return false;
+        int origin = StepOrigins[stateIndex];
+        if (origin < 0 || origin >= UserSteps.Count || ConfirmedParts.Contains(stateIndex)) return false;
+        ConfirmedParts.Add(stateIndex);
+        for (int i = 0; i < Steps.Count; i++)
+            if (StepOrigins[i] == origin && !ConfirmedParts.Contains(i)) return false;
+        userIndex = origin;
+        return true;
+    }
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true, Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() } };
 
@@ -104,8 +127,25 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
     public event Action<int, int, string, BigInteger>? StepStarted;
     /// <summary>(step index, description, reason): a step was left out; the same reason is logged.</summary>
     public event Action<int, string, string>? StepSkipped;
+    /// <summary>(user step index, user step): the engine itself ran every part of the step to the end without a find.</summary>
+    public event Action<int, AttackSpec>? StepExhausted;
 
     public IReadOnlyList<BackendDevice>? Devices { get; set; }
+
+    /// <summary>A new session's state: the user steps with their origins, so engine-finished steps can be confirmed.</summary>
+    private static SessionState NewState(string filePath, string key, List<int> modes, IReadOnlyList<AttackSpec> steps, bool planPending) => new()
+    {
+        FilePath = filePath, Key = key, Modes = modes, Steps = steps.ToList(), DictionaryPlanPending = planPending,
+        UserSteps = steps.Select(s => s.Clone()).ToList(),
+        StepOrigins = Enumerable.Range(0, steps.Count).ToList(),
+    };
+
+    /// <summary>Called when the engine ran part <paramref name="si"/> of the state's steps to its end without a find.</summary>
+    private void ConfirmEngineEnd(SessionState state, int si)
+    {
+        if (state.ConfirmPart(si, out int user)) StepExhausted?.Invoke(user, state.UserSteps[user]);
+        state.Save(settings);
+    }
 
     /// <summary>
     /// Asked before RecoverKit requests administrator rights for the NVIDIA power limit, with the
@@ -266,7 +306,7 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
     private async Task<SessionResult> RunStepsAsync(HashTarget target, string filePath, SessionState? resume, string key,
         string potfile, string hashFile, IReadOnlyList<AttackSpec> steps, CancellationToken ct)
     {
-        var state = resume ?? new SessionState { FilePath = filePath, Key = key, Modes = target.Modes.ToList(), Steps = steps.ToList(), DictionaryPlanPending = true };
+        var state = resume ?? NewState(filePath, key, target.Modes.ToList(), steps, planPending: true);
         bool retainNetworks = IsMultiNetworkWpa(target);
         string networkPotfile = retainNetworks && settings.DontUsePasswordCache
             ? Path.Combine(settings.SessionsDir, key + ".dictionary-networks.potfile") : potfile;
@@ -396,6 +436,12 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
             }
 
             int startMode = si == state.StepIndex ? state.ModeIndex : 0;
+            // Engine-confirmed end: every needed mode ended exhausted, no hit. Earlier modes of a resumed step
+            // already ended exhausted (the step only moves to the next mode after the default branch below), but
+            // with several hashes a partial hit there is not saved, so such a resume never counts.
+            // Multi-network WPA steps test only the networks not yet cracked, so they never count either.
+            bool engineEnded = startMode > 0;
+            bool engineMissed = retainNetworks || startMode > 0 && target.HashLines.Trim().Contains('\n');
             for (int mi = startMode; mi < state.Modes.Count; mi++)
             {
                 if (spec.DictionaryKernel is { RuleExpanded: true, Modes: { } rescueModes } && !rescueModes.Contains(state.Modes[mi])) continue;
@@ -463,6 +509,7 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
                         stepsNeedingCpu++;
                         Log?.Invoke(LogKind.Warning, $"Step {si + 1}/{state.Steps.Count} skipped: {cpuOnlyReason}");
                         StepSkipped?.Invoke(si, attack.Description, cpuOnlyReason);
+                        engineMissed = true;
                         break;
                     }
                     if (why is not null && mi == startMode) Log?.Invoke(LogKind.Warning, why);
@@ -623,6 +670,10 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
                         }
                         return await FinishAsync(new SessionResult { Outcome = SessionOutcome.Error, Error = result.Error });
                     default:
+                        // Extra hashcat arguments (--limit, -j, ...) can change what is tested; they are not in the fingerprint.
+                        if (result.Outcome == RunOutcome.Exhausted && result.Passwords.Count == 0 && result.RawPasswords.Count == 0
+                            && string.IsNullOrWhiteSpace(runSettings.ExtraArguments) && string.IsNullOrWhiteSpace(settings.ExtraArguments)) engineEnded = true;
+                        else engineMissed = true;
                         Log?.Invoke(LogKind.Info, retainNetworks && result.Passwords.Count > 0
                             ? $"Step {si + 1} finished; continuing with the remaining networks."
                             : $"Step {si + 1} finished, password not found ({result.LastStatus?.ProgressDone ?? 0:N0} candidates tested).");
@@ -638,6 +689,7 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
                         break;
                 }
             }
+            if (engineEnded && !engineMissed) ConfirmEngineEnd(state, si);
         }
         deleteSession = true;
         if (stepsRun == 0 && stepsNeedingCpu > 0 && stayKeysHex is null)

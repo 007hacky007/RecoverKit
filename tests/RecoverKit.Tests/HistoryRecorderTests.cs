@@ -1,6 +1,7 @@
 using System.Numerics;
 using Microsoft.Data.Sqlite;
 using RecoverKit.Core;
+using RecoverKit.Core.Attacks;
 using RecoverKit.Core.Formats;
 using RecoverKit.Core.Hashcat;
 using RecoverKit.Core.History;
@@ -31,14 +32,18 @@ public sealed class HistoryRecorderTests : IDisposable
         public event Action<int, int, string, BigInteger>? StepStarted;
         public event Action<int, string, string>? StepSkipped;
         public event Action<HashcatStatus>? Status;
+        public event Action<int, AttackSpec>? StepExhausted;
         public void Start(int i, string d, long keyspace) => StepStarted?.Invoke(i, 3, d, keyspace);
         public void Skip(int i, string d, string reason) => StepSkipped?.Invoke(i, d, reason);
         public void Progress(long done, long resumedFrom = 0) => Status?.Invoke(new HashcatStatus { ProgressDone = done, ResumedFrom = resumedFrom });
-        public bool HasListeners => StepStarted is not null || StepSkipped is not null || Status is not null;
+        public void Exhaust(int i, AttackSpec spec) => StepExhausted?.Invoke(i, spec);
+        public bool HasListeners => StepStarted is not null || StepSkipped is not null || Status is not null || StepExhausted is not null;
     }
 
     private HistoryRecorder Attach(Settings? s = null, HistoryStore? store = null) =>
-        HistoryRecorder.Attach(_events, s ?? new Settings(), store ?? Store, Target, FilePath, false, null, () => _now)!;
+        HistoryRecorder.Attach(_events, s ?? new Settings(), store ?? Store, Target, FilePath, false, null, Context, () => _now)!;
+
+    private static readonly PlannerContext Context = new();
 
     private HistoryRun OnlyRun() => Assert.Single(Store.Runs());
 
@@ -193,7 +198,7 @@ public sealed class HistoryRecorderTests : IDisposable
     {
         var s = new Settings { KeepHistory = false };
         Assert.Null(HistoryRecorder.Attach(new RecoverySession(null, s), s, Store, Target, "a.pdf", false, null));
-        Assert.Null(HistoryRecorder.Attach(_events, s, Store, Target, "a.pdf", false, null, () => _now));
+        Assert.Null(HistoryRecorder.Attach(_events, s, Store, Target, "a.pdf", false, null, Context, () => _now));
         Assert.False(File.Exists(DbPath));
         Assert.False(_events.HasListeners);
     }
@@ -204,7 +209,7 @@ public sealed class HistoryRecorderTests : IDisposable
         string blocker = Path.Combine(_dir, "not-a-folder");
         File.WriteAllText(blocker, "");
         var store = new HistoryStore(Path.Combine(blocker, "sub", "history.db"));
-        var recorder = HistoryRecorder.Attach(_events, new Settings(), store, Target, "a.pdf", false, null, () => _now);
+        var recorder = HistoryRecorder.Attach(_events, new Settings(), store, Target, "a.pdf", false, null, Context, () => _now);
         Assert.NotNull(recorder);
         _events.Start(0, "Dictionary a.txt", 100);
         _events.Progress(50);
@@ -217,7 +222,7 @@ public sealed class HistoryRecorderTests : IDisposable
     {
         var store = new HistoryStore(Path.Combine(_dir, "bad\0name", "history.db"));
         Assert.ThrowsAny<ArgumentException>(() => store.Runs());
-        var recorder = HistoryRecorder.Attach(_events, new Settings(), store, Target, FilePath, false, null, () => _now);
+        var recorder = HistoryRecorder.Attach(_events, new Settings(), store, Target, FilePath, false, null, Context, () => _now);
         Assert.NotNull(recorder);
         _events.Start(0, "Dictionary a.txt", 100);
         _events.Progress(50);
@@ -235,5 +240,48 @@ public sealed class HistoryRecorderTests : IDisposable
         Assert.NotNull(recorder);
         recorder!.Finish(new SessionResult { Outcome = SessionOutcome.NotFound });
         Assert.True(OnlyRun().FolderMode);
+    }
+
+    [Fact]
+    public void StepExhaustedWritesFingerprintRow()
+    {
+        Attach();
+        var mask = new AttackSpec { Kind = AttackKind.Mask, HashcatMask = "?d?d?d?d" };
+        _events.Start(0, mask.Describe(), 10_000);
+        _events.Exhaust(0, mask);
+        var store = Store;
+        var row = Assert.Single(store.Exhausted(SessionState.KeyFor(Target)));
+        Assert.Equal(StepFingerprint.Of(mask, Context, store.FileHash), row.Fingerprint);
+        Assert.NotEqual("", row.Fingerprint);
+        Assert.Equal(mask.Describe(), row.Description);
+        Assert.Equal(_now, row.AtUtc);
+        Assert.Equal(OnlyRun().Id, row.RunId);
+    }
+
+    [Fact]
+    public void IneligibleOrUnreadableStepIsNotWritten()
+    {
+        Attach();
+        _events.Exhaust(0, new AttackSpec { Kind = AttackKind.KeySearch });
+        _events.Exhaust(1, new AttackSpec { Kind = AttackKind.Dictionary, Dictionaries = [Path.Combine(_dir, "missing.txt"), null, null, null] });
+        Assert.Empty(Store.Exhausted(SessionState.KeyFor(Target)));
+    }
+
+    [Fact]
+    public void StoppedStepWritesNothing()
+    {
+        var recorder = Attach();
+        _events.Start(0, "Brute force", 100);
+        recorder.Finish(new SessionResult { Outcome = SessionOutcome.Stopped });
+        Assert.Empty(Store.Exhausted(SessionState.KeyFor(Target)));
+    }
+
+    [Fact]
+    public void StepExhaustedAfterFinishWritesNothing()
+    {
+        var recorder = Attach();
+        recorder.Finish(new SessionResult { Outcome = SessionOutcome.NotFound });
+        _events.Exhaust(0, new AttackSpec { Kind = AttackKind.Mask, HashcatMask = "?d" });
+        Assert.Empty(Store.Exhausted(SessionState.KeyFor(Target)));
     }
 }

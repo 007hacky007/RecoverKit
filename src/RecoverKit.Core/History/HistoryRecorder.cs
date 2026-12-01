@@ -1,4 +1,5 @@
 using System.Numerics;
+using RecoverKit.Core.Attacks;
 using RecoverKit.Core.Formats;
 using RecoverKit.Core.Hashcat;
 
@@ -12,6 +13,8 @@ public interface IRunEvents
     /// <summary>(step index, description, reason).</summary>
     event Action<int, string, string>? StepSkipped;
     event Action<HashcatStatus>? Status;
+    /// <summary>(user step index, user step): the engine itself ran the whole step to the end without a find.</summary>
+    event Action<int, AttackSpec>? StepExhausted;
 }
 
 /// <summary>
@@ -24,6 +27,8 @@ public sealed class HistoryRecorder
     private readonly IRunEvents _events;
     private readonly HistoryStore _store;
     private readonly Func<DateTime> _clock;
+    private readonly PlannerContext _context;
+    private readonly string _fileKey;
     private readonly object _gate = new();
     private readonly List<HistoryStep> _steps = [];
     private long _runId;
@@ -32,32 +37,35 @@ public sealed class HistoryRecorder
     private DateTime _stepStarted;
     private bool _running;
 
-    private HistoryRecorder(IRunEvents events, HistoryStore store, Func<DateTime> clock)
+    private HistoryRecorder(IRunEvents events, HistoryStore store, PlannerContext context, string fileKey, Func<DateTime> clock)
     {
         _events = events;
         _store = store;
+        _context = context;
+        _fileKey = fileKey;
         _clock = clock;
     }
 
     /// <summary>Starts recording a run of <paramref name="session"/>, or returns null when history is turned off.</summary>
     public static HistoryRecorder? Attach(RecoverySession session, Settings s, HistoryStore store, HashTarget target, string filePath,
         bool folderMode, IReadOnlyList<BackendDevice>? devices)
-        => Attach(session, s, store, target, filePath, folderMode, devices, () => DateTime.UtcNow);
+        => Attach(session, s, store, target, filePath, folderMode, devices, session.PlannerContext, () => DateTime.UtcNow);
 
     internal static HistoryRecorder? Attach(IRunEvents events, Settings s, HistoryStore store, HashTarget target, string filePath,
-        bool folderMode, IReadOnlyList<BackendDevice>? devices, Func<DateTime> clock)
+        bool folderMode, IReadOnlyList<BackendDevice>? devices, PlannerContext context, Func<DateTime> clock)
     {
         if (!s.KeepHistory) return null;
-        var recorder = new HistoryRecorder(events, store, clock);
+        var recorder = new HistoryRecorder(events, store, context, SessionState.KeyFor(target), clock);
         recorder.Safe(() =>
         {
-            var run = new HistoryRun(0, SessionState.KeyFor(target), System.IO.Path.GetFileName(filePath), filePath, target.FormatName,
+            var run = new HistoryRun(0, recorder._fileKey, System.IO.Path.GetFileName(filePath), filePath, target.FormatName,
                 clock(), null, null, null, folderMode, null, null, HistoryStore.SettingsSnapshot(s, devices), []);
             recorder._runId = store.BeginRun(run);
         });
         events.StepStarted += recorder.OnStepStarted;
         events.StepSkipped += recorder.OnStepSkipped;
         events.Status += recorder.OnStatus;
+        events.StepExhausted += recorder.OnStepExhausted;
         return recorder;
     }
 
@@ -85,6 +93,20 @@ public sealed class HistoryRecorder
         }
     }
 
+    private void OnStepExhausted(int index, AttackSpec spec)
+    {
+        lock (_gate)
+        {
+            if (_finished || !StepFingerprint.Eligible(spec)) return;
+            DateTime at = _clock();
+            Safe(() =>
+            {
+                string fingerprint = StepFingerprint.Of(spec, _context, _store.FileHash);
+                if (fingerprint.Length > 0) _store.MarkExhausted(_runId, _fileKey, fingerprint, spec.Describe(), at);
+            });
+        }
+    }
+
     private void OnStatus(HashcatStatus status)
     {
         lock (_gate)
@@ -107,6 +129,7 @@ public sealed class HistoryRecorder
         _events.StepStarted -= OnStepStarted;
         _events.StepSkipped -= OnStepSkipped;
         _events.Status -= OnStatus;
+        _events.StepExhausted -= OnStepExhausted;
         lock (_gate)
         {
             if (_finished) return;

@@ -382,7 +382,7 @@ public sealed class Rar3FileCpuTests
         Assert.Contains("solid entries depend on earlier files", detection.Message!);
     }
 
-    private sealed class Sample : IDisposable
+    internal sealed class Sample : IDisposable
     {
         internal string Directory { get; } = System.IO.Path.Combine(Settings.AppDataDir, "rar3-tests", Guid.NewGuid().ToString("N"));
         internal string Path => System.IO.Path.Combine(Directory, "large.rar");
@@ -427,7 +427,7 @@ public sealed class Rar3FileCpuTests
         public void Dispose() => System.IO.Directory.Delete(Directory, recursive: true);
     }
 
-    private sealed class CompressedSample : IDisposable
+    internal sealed class CompressedSample : IDisposable
     {
         private readonly string _directory = System.IO.Path.Combine(Settings.AppDataDir, "rar3-tests", Guid.NewGuid().ToString("N"));
         internal string Path => System.IO.Path.Combine(_directory, "entry.bin");
