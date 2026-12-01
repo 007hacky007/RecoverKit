@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Folder mode can skip a file by hand or after a time limit; attacks that already ran to the end on a file are skipped by default; Intel Arc temperatures (plus power and fan) are read on Windows; every benchmark row is measured with the user's guard in force.
+**Goal:** Folder mode can skip a file by hand or after a time limit; attacks that already ran to the end on a file are skipped by default; Intel Arc temperatures (plus power and fan) are read on Windows; every benchmark row is measured with the user's guard in force and says when the guard throttled it.
 
 **Architecture:** Core gets a step fingerprint, an engine-confirmed "step exhausted" event from `RecoverySession`, a schema v2 history with an `exhausted` table and a file hash cache, a `RepeatCheck` that filters steps, two Intel `ITemperatureSource`s behind a fakeable native API, and a guarded example-hash speed probe. The App wires them into the wizard, the folder setup and strip, the live view, Preferences and the benchmark.
 
@@ -500,6 +500,28 @@ Expected: FAIL.
 - In the branch that currently returns "not measured: configured GPU guard, duty or power limit prevents a standalone benchmark", call `MeasureExampleAsync`. The engine line reads "hashcat, guarded timed attack on hashcat's example hash" with the invocation arguments as for other rows.
 - If it returns 0, keep "not measured" with the real reason: "no example hash for this mode" or "power limit not applied".
 - Leave the unguarded `-b` path unchanged when no guard, duty or power limit is configured.
+
+- [ ] **Step 4b: Report throttling in every guarded benchmark row**
+
+Both guarded probes (the existing matched probe and the new example-hash probe) run hashcat through `HashcatRunner` with a `Guard`. Subscribe to `HashcatRunner.Thermal` (and the hybrid runner's guard events where the hybrid path is used) during the measurement and collect:
+
+- the number of guard pauses;
+- the total paused seconds;
+- the hottest temperature seen;
+- whether the duty cycle was below 100%.
+
+Produce `public sealed record ThrottleInfo(int Pauses, TimeSpan Paused, int HottestC, int DutyPercent) { public bool Throttled => Pauses > 0 || DutyPercent < 100; }` from a pure helper `internal static ThrottleInfo MatchedSpeedProbe.Summarize(IReadOnlyList<(DateTime At, ThermalEvent Event)> events, DateTime end, int dutyPercent)`. A pause still open at `end` counts until `end`.
+
+Add `Throttle` to the benchmark row details (`SpeedProbe.Details`). The report row shows a line when throttled: "Throttled by the GPU temperature limit: paused 2 times, 14 s in total, hottest 86 C; the rate is lower than the GPU can reach" and/or "GPU duty cycle 50%: the rate is limited by it".
+
+Tests in `MatchedSpeedProbeTests`:
+
+```csharp
+[Fact] public void SummarizeCountsPausesAndTime()      // Paused at 0s, Normal at 10s, Paused at 20s, end 24s -> Pauses 2, Paused 14s
+[Fact] public void SummarizeNoEventsIsNotThrottled()   // [] duty 100 -> Throttled false
+[Fact] public void SummarizeDutyBelow100IsThrottled()  // [] duty 50 -> Throttled true
+[Fact] public void SummarizeHottestFromEvents()        // temps 80, 86, -1 -> 86
+```
 
 - [ ] **Step 5: Build, run the tests, and check manually on macOS**
 

@@ -177,6 +177,9 @@ probe. Speed is taken from the status lines as in `MatchedSpeedProbe`.
   the builder may switch everything to the guarded path if results match `-b` closely; that is the
   builder's call after comparing a few modes.
 - The report states the engine and arguments as for other rows.
+- Every guarded benchmark row (this probe and the existing matched probe) says when the GPU guard
+  throttled the measurement: number of pauses, total paused time, hottest temperature, and a duty cycle
+  below 100%, so a low rate is not mistaken for the card's real speed (user's request, 2026-12-01).
 
 ## Approaches considered
 
