@@ -1,5 +1,6 @@
 using System.Globalization;
 using RecoverKit.Core;
+using RecoverKit.Core.Attacks;
 using RecoverKit.Core.History;
 using Xunit;
 
@@ -65,5 +66,26 @@ public sealed class HistoryTextTests
         const string json = """{"Strategy":"GpuOnly","Workload":3,"OptimizedKernels":true,"HybridCpuGpu":true,"GpuPowerLimit":false,"Priority":"Normal","Devices":["RTX 4090"]}""";
         Assert.Equal("GPU only, workload 3, optimized kernels, devices: RTX 4090", HistoryText.SettingsLine(json));
         Assert.Equal("", HistoryText.SettingsLine("not json"));
+    }
+
+    [Fact]
+    public void SkippedLineText()
+    {
+        var step = new AttackSpec { Kind = AttackKind.Mask, HashcatMask = "?d?d", MinLength = 1, MaxLength = 2 };
+        string date = Started.ToLocalTime().ToString("d", CultureInfo.CurrentCulture);
+        Assert.Equal($"Skipped: {step.Describe()}, already ran to the end on this file on {date} without finding the password.",
+            HistoryText.SkippedLine(step, new ExhaustedStep("fp", "d", Started, 1)));
+    }
+
+    [Fact]
+    public void OtherAttacksLineCapsAtFive()
+    {
+        Assert.Equal("", HistoryText.OtherAttacksLine([]));
+        var rows = Enumerable.Range(1, 7).Select(i => new ExhaustedStep("f" + i, "attack " + i, Started, i)).ToList();
+        string date = Started.ToLocalTime().ToString("d", CultureInfo.CurrentCulture);
+        string expected = "Tried before with other attacks, not found: " +
+            string.Join(", ", Enumerable.Range(1, 5).Select(i => $"attack {i} ({date})")) + ", and 2 more";
+        Assert.Equal(expected, HistoryText.OtherAttacksLine(rows));
+        Assert.DoesNotContain("more", HistoryText.OtherAttacksLine(rows.Take(5).ToList()));
     }
 }

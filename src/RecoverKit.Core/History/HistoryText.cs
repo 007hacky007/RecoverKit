@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using RecoverKit.Core.Attacks;
 
 namespace RecoverKit.Core.History;
 
@@ -29,6 +30,23 @@ public static class HistoryText
         string count = runs.Count == 1 ? "1 run" : $"{runs.Count} runs";
         return $"Tried before: {count}, last {date}, {Outcome(last)}.";
     }
+
+    private static string Date(DateTime utc) => utc.ToLocalTime().ToString("d", CultureInfo.CurrentCulture);
+
+    /// <summary>Log line for a step dropped because it already ran to the end on this file.</summary>
+    public static string SkippedLine(AttackSpec step, ExhaustedStep earlier) =>
+        $"Skipped: {step.Describe()}, already ran to the end on this file on {Date(earlier.AtUtc)} without finding the password.";
+
+    /// <summary>"Tried before with other attacks, not found: a (date), b (date), and N more"; at most 5 listed, "" when empty.</summary>
+    public static string OtherAttacksLine(IReadOnlyList<ExhaustedStep> others)
+    {
+        if (others.Count == 0) return "";
+        string list = string.Join(", ", others.Take(5).Select(o => $"{o.Description} ({Date(o.AtUtc)})"));
+        string more = others.Count > 5 ? $", and {others.Count - 5} more" : "";
+        return $"Tried before with other attacks, not found: {list}{more}";
+    }
+
+    public const string AllTriedLine = "Every chosen attack already ran to the end on this file without finding the password. Tick \"Repeat attacks that already failed\" to run them again.";
 
     /// <summary>The outcome in lower case, without the password.</summary>
     private static string Outcome(HistoryRun r)
