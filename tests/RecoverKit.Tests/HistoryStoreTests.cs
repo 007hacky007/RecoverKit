@@ -20,6 +20,74 @@ public sealed class HistoryStoreTests : IDisposable
         new(0, fileKey, Path.GetFileName(path.Replace('\\', '/')), path, "ZIP AES", started, null, null, null, false, null, null, "{}", []);
 
     [Fact]
+    public void FileHashIsCachedUntilFileChanges()
+    {
+        var store = Store;
+        string f = Path.Combine(_dir, "words.txt");
+        File.WriteAllText(f, "aaaa");
+        var t = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(f, t);
+        string? h1 = store.FileHash(f);
+        Assert.Equal(64, h1!.Length);
+        File.WriteAllText(f, "bbbb");
+        File.SetLastWriteTimeUtc(f, t);
+        Assert.Equal(h1, store.FileHash(f));   // same size and time: cached
+        File.SetLastWriteTimeUtc(f, t.AddMinutes(1));
+        Assert.NotEqual(h1, store.FileHash(f));
+        Assert.Null(store.FileHash(Path.Combine(_dir, "missing.txt")));
+    }
+
+    [Fact]
+    public void ExhaustedRowsRoundTripAndDeleteWithRun()
+    {
+        var store = Store;
+        var at = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
+        long r1 = store.BeginRun(Run("a.zip", at));
+        long r2 = store.BeginRun(Run("a.zip", at.AddHours(1)));
+        store.MarkExhausted(r1, "k1", "fp1", "Mask ?d", at);
+        store.MarkExhausted(r2, "k1", "fp2", "Mask ?l", at.AddHours(1));
+        store.MarkExhausted(r2, "other", "fp3", "x", at);
+        var list = store.Exhausted("k1");
+        Assert.Equal(["fp2", "fp1"], list.Select(e => e.Fingerprint));
+        Assert.Equal(new ExhaustedStep("fp1", "Mask ?d", at, r1), list[1]);
+        store.DeleteRun(r2);
+        Assert.Equal(["fp1"], store.Exhausted("k1").Select(e => e.Fingerprint));
+        Assert.Empty(store.Exhausted("other"));
+        store.DeleteAll();
+        Assert.Empty(store.Exhausted("k1"));
+    }
+
+    [Fact]
+    public void Version1DatabaseMigratesKeepingRuns()
+    {
+        string db = Path.Combine(_dir, "history.db");
+        using (var c = new SqliteConnection($"Data Source={db};Pooling=False"))
+        {
+            c.Open();
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = """
+                CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, file_key TEXT NOT NULL, file_name TEXT NOT NULL, file_path TEXT NOT NULL,
+                    format TEXT NOT NULL, started_utc TEXT NOT NULL, ended_utc TEXT, outcome TEXT, error TEXT, folder_mode INTEGER NOT NULL DEFAULT 0,
+                    password TEXT, key TEXT, settings_json TEXT NOT NULL DEFAULT '{}');
+                CREATE TABLE step (run_id INTEGER NOT NULL, position INTEGER NOT NULL, step_index INTEGER NOT NULL, description TEXT NOT NULL,
+                    result TEXT NOT NULL, reason TEXT, tested INTEGER NOT NULL, keyspace REAL NOT NULL, average_speed REAL NOT NULL,
+                    duration_ms REAL NOT NULL, PRIMARY KEY (run_id, position));
+                INSERT INTO run (file_key, file_name, file_path, format, started_utc) VALUES ('k1', 'a.zip', 'a.zip', 'ZIP', '2026-11-01T00:00:00.0000000Z');
+                PRAGMA user_version = 1;
+                """;
+            cmd.ExecuteNonQuery();
+        }
+        var store = new HistoryStore(db);
+        Assert.Equal("a.zip", Assert.Single(store.Runs()).FileName);
+        Assert.Empty(store.Exhausted("k1"));
+        using var check = new SqliteConnection($"Data Source={db};Pooling=False");
+        check.Open();
+        using var v = check.CreateCommand();
+        v.CommandText = "PRAGMA user_version";
+        Assert.Equal(2L, (long)v.ExecuteScalar()!);
+    }
+
+    [Fact]
     public void RoundTripsARunWithSteps()
     {
         var store = Store;
@@ -143,7 +211,7 @@ public sealed class HistoryStoreTests : IDisposable
         c.Open();
         using var cmd = c.CreateCommand();
         cmd.CommandText = "PRAGMA user_version";
-        Assert.Equal(1L, (long)cmd.ExecuteScalar()!);
+        Assert.Equal(2L, (long)cmd.ExecuteScalar()!);
     }
 
     [Fact]

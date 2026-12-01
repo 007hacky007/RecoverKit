@@ -36,7 +36,7 @@ public sealed record HistoryRun(long Id, string FileKey, string FileName, string
 /// </summary>
 public sealed class HistoryStore(string path)
 {
-    private const int SchemaVersion = 1;
+    private const int SchemaVersion = 2;
     private bool _ready;
 
     public string Path { get; } = path;
@@ -90,7 +90,7 @@ public sealed class HistoryStore(string path)
         long version = (long)Scalar(c, "PRAGMA user_version")!;
         if (version >= SchemaVersion) return;
         using var tx = c.BeginTransaction();
-        Execute(c, """
+        if (version < 1) Execute(c, """
             CREATE TABLE IF NOT EXISTS run (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 file_key TEXT NOT NULL,
@@ -121,6 +121,22 @@ public sealed class HistoryStore(string path)
                 duration_ms REAL NOT NULL,
                 PRIMARY KEY (run_id, position)
             );
+            """, tx);
+        Execute(c, """
+            CREATE TABLE IF NOT EXISTS file_hash (
+                path TEXT PRIMARY KEY,
+                size INTEGER,
+                mtime_utc TEXT,
+                sha256 TEXT
+            );
+            CREATE TABLE IF NOT EXISTS exhausted (
+                file_key TEXT,
+                fingerprint TEXT,
+                description TEXT,
+                at_utc TEXT,
+                run_id INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS exhausted_key ON exhausted(file_key, fingerprint);
             """, tx);
         Execute(c, $"PRAGMA user_version = {SchemaVersion}", tx);
         tx.Commit();
@@ -270,11 +286,78 @@ public sealed class HistoryStore(string path)
         return runs;
     }
 
+    /// <summary>Records that a step with this fingerprint ran to the end on the file without finding the password.</summary>
+    public void MarkExhausted(long runId, string fileKey, string fingerprint, string description, DateTime atUtc)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "INSERT INTO exhausted (file_key, fingerprint, description, at_utc, run_id) VALUES ($key, $fp, $desc, $at, $run)";
+        cmd.Parameters.AddWithValue("$key", fileKey);
+        cmd.Parameters.AddWithValue("$fp", fingerprint);
+        cmd.Parameters.AddWithValue("$desc", description);
+        cmd.Parameters.AddWithValue("$at", Time(atUtc));
+        cmd.Parameters.AddWithValue("$run", runId);
+        cmd.ExecuteNonQuery();
+    }
+
+    /// <summary>Steps that already ran to the end on the file, newest first.</summary>
+    public IReadOnlyList<ExhaustedStep> Exhausted(string fileKey)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT fingerprint, description, at_utc, run_id FROM exhausted WHERE file_key = $key ORDER BY at_utc DESC, rowid DESC";
+        cmd.Parameters.AddWithValue("$key", fileKey);
+        var list = new List<ExhaustedStep>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read()) list.Add(new ExhaustedStep(r.GetString(0), r.GetString(1), ParseTime(r.GetString(2)), r.GetInt64(3)));
+        return list;
+    }
+
+    /// <summary>SHA-256 hex of a file's contents, or null when it cannot be read. Cached by path, reused while size and write time match.</summary>
+    public string? FileHash(string path)
+    {
+        FileInfo info;
+        try
+        {
+            info = new FileInfo(System.IO.Path.GetFullPath(path));
+            if (!info.Exists) return null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
+        string key = info.FullName;
+        long size = info.Length;
+        string mtime = Time(info.LastWriteTimeUtc);
+        using var c = Open();
+        using (var cmd = c.CreateCommand())
+        {
+            cmd.CommandText = "SELECT size, mtime_utc, sha256 FROM file_hash WHERE path = $path";
+            cmd.Parameters.AddWithValue("$path", key);
+            using var r = cmd.ExecuteReader();
+            if (r.Read() && r.GetInt64(0) == size && r.GetString(1) == mtime) return r.GetString(2);
+        }
+        string hash;
+        try
+        {
+            using var stream = new FileStream(key, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream)).ToLowerInvariant();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+        using (var cmd = c.CreateCommand())
+        {
+            cmd.CommandText = "INSERT OR REPLACE INTO file_hash (path, size, mtime_utc, sha256) VALUES ($path, $size, $mtime, $hash)";
+            cmd.Parameters.AddWithValue("$path", key);
+            cmd.Parameters.AddWithValue("$size", size);
+            cmd.Parameters.AddWithValue("$mtime", mtime);
+            cmd.Parameters.AddWithValue("$hash", hash);
+            cmd.ExecuteNonQuery();
+        }
+        return hash;
+    }
+
     public void DeleteRun(long id)
     {
         using var c = Open();
         using var tx = c.BeginTransaction();
-        foreach (string sql in new[] { "DELETE FROM step WHERE run_id = $id", "DELETE FROM run WHERE id = $id" })
+        foreach (string sql in new[] { "DELETE FROM step WHERE run_id = $id", "DELETE FROM exhausted WHERE run_id = $id", "DELETE FROM run WHERE id = $id" })
         {
             using var cmd = c.CreateCommand();
             cmd.Transaction = tx;
@@ -289,7 +372,7 @@ public sealed class HistoryStore(string path)
     {
         using var c = Open();
         using var tx = c.BeginTransaction();
-        Execute(c, "DELETE FROM step; DELETE FROM run;", tx);
+        Execute(c, "DELETE FROM step; DELETE FROM run; DELETE FROM exhausted; DELETE FROM file_hash;", tx);
         tx.Commit();
         Execute(c, "VACUUM");
     }
