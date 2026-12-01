@@ -1287,6 +1287,7 @@ public sealed partial class MainWindow : Window
             Title = $"{AppName} - {Path.GetFileName(det.FilePath)}";
             _statusRight.Text = IdleStatusRight;
             _gpuTemp = -1;
+            StopSensorPoll();
             SetPill(_pillState);
             _cts.Dispose();
             _cts = null;

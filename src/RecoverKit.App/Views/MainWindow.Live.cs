@@ -284,6 +284,7 @@ public sealed partial class MainWindow
         _ringPct.Text = $"{Math.Floor(s.Fraction * 100):0}%";
         long remaining = Math.Max(0, s.ProgressTotal - s.ProgressDone);
         _ringSub.Text = s.Status == 3 && speed > 0 ? Fmt.Duration(remaining / speed) + " left" : s.StatusText;
+        if (PolledHottest() is { FanRpm: >= 0 } fan) _ringSub.Text += $"  ·  fan {fan.FanRpm} RPM";
     }
 
     /// <summary>Scenario steps: done (check), current (pulsing dot), still to come (dim). Long scenarios are folded.</summary>

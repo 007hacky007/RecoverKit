@@ -23,7 +23,7 @@ public static class BenchmarkSetup
         public string Safe => SafeArguments(Arguments);
     }
 
-    public static List<string> Lines(HashcatTool? tool, Settings settings, IReadOnlyList<BackendDevice> devices)
+    public static List<string> Lines(HashcatTool? tool, Settings settings, IReadOnlyList<BackendDevice> devices, Func<string>? sensorsLine = null)
     {
         var lines = new List<string>
         {
@@ -63,7 +63,7 @@ public static class BenchmarkSetup
         lines.Add("CUDA version: " + Known(string.Join(", ", nvidia.Where(d => d.Backend == "CUDA").Select(d => d.BackendVersion).Where(v => v.Length > 0).Distinct())));
         lines.AddRange(ExecutionLines(settings));
         int guard = lines.FindIndex(l => l.StartsWith("GPU temperature guard", StringComparison.Ordinal));
-        lines.Insert(guard + 1, SensorsNow());
+        lines.Insert(guard + 1, (sensorsLine ?? SensorsNow)());
         lines.Add($"Built-in CPU standalone threads: {(settings.MaxCpuThreads > 0 ? settings.MaxCpuThreads : settings.PerformanceChoice is { Engine: "cpu", Threads: > 0 } choice ? choice.Threads : settings.CpuPerformanceChoice?.Threads is > 0 ? settings.CpuPerformanceChoice.Threads : Environment.ProcessorCount)}; hybrid CPU threads: {HybridRunner.CpuThreads(settings, devices, hashcatRunning: true)}");
         lines.Add(ExtraPrefix + (string.IsNullOrWhiteSpace(settings.ExtraArguments) ? "none" : settings.ExtraArguments));
         if (!string.IsNullOrWhiteSpace(settings.ExtraArguments)) lines.Add("Extra arguments disable the built-in CPU engine and hybrid execution.");
@@ -109,8 +109,18 @@ public static class BenchmarkSetup
     private static string SensorsNow()
     {
         foreach (var l in GpuTemperature.DetectionLog) DebugLog.Info("GPU sensor detection: " + l);
-        var source = GpuTemperature.External;
-        return SensorsLine(source is null ? [] : GpuTemperature.Readings().Where(r => r.TemperatureC >= 0).ToList(), source?.Name);
+        string? name = null;
+        try
+        {
+            var source = GpuTemperature.External;
+            name = source?.Name;
+            return SensorsLine(source is null ? [] : GpuTemperature.Readings().Where(r => r.TemperatureC >= 0).ToList(), name);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or InvalidOperationException or IOException or System.ComponentModel.Win32Exception)
+        {
+            DebugLog.Info("GPU sensor read failed: " + ex.Message);
+            return SensorsLine([], name);
+        }
     }
 
     public static List<string> ExecutionLines(Settings s)

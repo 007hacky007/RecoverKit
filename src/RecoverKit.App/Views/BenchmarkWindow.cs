@@ -170,9 +170,9 @@ public sealed class BenchmarkWindow : Window
     {
         _running = true;
         _started = DateTime.Now;
-        await Header();
         try
         {
+            await Header();
             for (int i = 0; i < Entries.Length; i++)
             {
                 _cts.Token.ThrowIfCancellationRequested();

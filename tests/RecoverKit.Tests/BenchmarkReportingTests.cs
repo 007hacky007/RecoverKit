@@ -30,7 +30,7 @@ public sealed class BenchmarkReportingTests
         var settings = new Settings { DisabledDeviceKeys = [gpu.Key], ExtraArguments = "--force  --kernel-loops 17", MaxCpuThreads = 3,
             Workload = 2, GpuDutyPercent = 50, GpuTempGuard = true, GpuTempLimit = 71, GpuTempHysteresis = 8,
             GpuPowerLimit = true, GpuPowerWatts = new() { [0] = 80 } };
-        string setup = string.Join("\n", BenchmarkSetup.Lines(null, settings, [gpu]));
+        string setup = string.Join("\n", BenchmarkSetup.Lines(null, settings, [gpu], () => "GPU sensors: stub"));
         Assert.Contains("RecoverKit version:", setup);
         Assert.Contains("hashcat version: unavailable", setup);
         Assert.Contains("Test GPU", setup);
@@ -53,7 +53,7 @@ public sealed class BenchmarkReportingTests
         var cuda = new BackendDevice { Id = 1, Key = "CUDA|NVIDIA GeForce RTX 4060|0", Backend = "CUDA", Type = "GPU", Name = "NVIDIA GeForce RTX 4060", BackendVersion = "13.3" };
         var opencl = new BackendDevice { Id = 2, AliasOf = 1, Key = "OpenCL|NVIDIA GeForce RTX 4060|0", Backend = "OpenCL", Type = "GPU",
             Name = "NVIDIA GeForce RTX 4060", Vendor = "NVIDIA Corporation", DriverVersion = "610.88", IsSkippedAlias = true };
-        var lines = BenchmarkSetup.Lines(null, new Settings(), [cuda, opencl]);
+        var lines = BenchmarkSetup.Lines(null, new Settings(), [cuda, opencl], () => "GPU sensors: stub");
         string cudaLine = Assert.Single(lines, l => l.StartsWith("GPU #1 ", StringComparison.Ordinal));
         Assert.Contains("driver 610.88", cudaLine);
         Assert.DoesNotContain(lines, l => l.Contains("driver unknown", StringComparison.Ordinal));
@@ -63,7 +63,7 @@ public sealed class BenchmarkReportingTests
     public void RowsRepeatOnlySettingsThatDifferFromTheSetup()
     {
         var settings = new Settings();
-        var setup = BenchmarkSetup.Lines(null, settings, []);
+        var setup = BenchmarkSetup.Lines(null, settings, [], () => "GPU sensors: stub");
         Assert.Contains(BenchmarkSetup.RowNote, setup);
         Assert.Empty(BenchmarkSetup.RowSettings(BenchmarkSetup.ExecutionLines(settings), setup));
         var changed = BenchmarkSetup.ExecutionLines(new Settings { Workload = 1 }).ToList();
@@ -155,7 +155,7 @@ public sealed class BenchmarkReportingTests
             new() { Id = 1, Name = "Discrete GPU", Backend = "OpenCL", Type = "GPU" },
             new() { Id = 2, Name = "Integrated GPU", Backend = "OpenCL", Type = "GPU", Unified = true },
         };
-        string setup = string.Join("\n", BenchmarkSetup.Lines(null, new Settings(), devices));
+        string setup = string.Join("\n", BenchmarkSetup.Lines(null, new Settings(), devices, () => "GPU sensors: stub"));
         Assert.Contains("automatically excluded integrated GPU", setup);
         Assert.Contains("NVIDIA backend preference: Automatic", setup);
         Assert.Contains("Automatic resolved to: no NVIDIA GPU detected", setup);
@@ -170,7 +170,7 @@ public sealed class BenchmarkReportingTests
             new() { Id = 1, AliasOf = 2, Name = "Apple Test GPU", Backend = "OpenCL", Type = "GPU", Unified = true },
             new() { Id = 2, AliasOf = 1, Name = "Apple Test GPU", Backend = "Metal", Type = "GPU", Unified = true },
         };
-        var setup = BenchmarkSetup.Lines(null, new Settings(), devices);
+        var setup = BenchmarkSetup.Lines(null, new Settings(), devices, () => "GPU sensors: stub");
         Assert.All(setup.Where(line => line.StartsWith("GPU #", StringComparison.Ordinal)), line => Assert.Contains("selected: #2 Metal", line));
         Assert.Contains(setup, line => line.Contains("mode 18600", StringComparison.Ordinal) && line.Contains("OpenCL", StringComparison.Ordinal));
     }
@@ -188,12 +188,12 @@ public sealed class BenchmarkReportingTests
                 new() { Id = 2, AliasOf = 1, Name = "NVIDIA Test GPU", Key = "OpenCL|Test|0", Type = "GPU", Backend = "OpenCL", DriverVersion = "setup-test" },
             };
             CudaFallback.Activate(devices, "CUDA synthetic compile failure");
-            string automatic = string.Join("\n", BenchmarkSetup.Lines(null, new Settings(), devices));
+            string automatic = string.Join("\n", BenchmarkSetup.Lines(null, new Settings(), devices, () => "GPU sensors: stub"));
             Assert.Contains("Automatic resolved to: OpenCL", automatic);
             Assert.Contains("Automatic CUDA fallback: CUDA synthetic compile failure", automatic);
             Assert.Contains("selected: #2 OpenCL", automatic);
             Assert.Contains("CUDA version: 13.3", automatic);
-            string explicitCuda = string.Join("\n", BenchmarkSetup.Lines(null, new Settings { NvidiaBackend = NvidiaBackend.Cuda }, devices));
+            string explicitCuda = string.Join("\n", BenchmarkSetup.Lines(null, new Settings { NvidiaBackend = NvidiaBackend.Cuda }, devices, () => "GPU sensors: stub"));
             Assert.Contains("NVIDIA backend preference: CUDA", explicitCuda);
             Assert.Contains("selected: #1 CUDA", explicitCuda);
             Assert.DoesNotContain("Automatic CUDA fallback:", explicitCuda);
