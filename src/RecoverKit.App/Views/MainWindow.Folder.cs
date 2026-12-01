@@ -23,6 +23,13 @@ public sealed partial class MainWindow
     private FolderQueue? _folderQueue;          // the run shown in the strip
     private FolderItem? _folderCurrent;
     private bool _folderActive, _folderStop;
+    /// <summary>Why the current file is being skipped (Skip file or the time limit), until the folder loop handles it.</summary>
+    private string? _folderSkip;
+    /// <summary>Adds the attack time of the current file to <see cref="FolderItem.Elapsed"/> and enforces the time limit.</summary>
+    private DispatcherTimer? _folderTimer;
+    private DateTime _folderTick;
+    private Button _stripSkip = null!;
+    private readonly TextBlock _stripLimit = new() { FontSize = 12, VerticalAlignment = VerticalAlignment.Center, FontFeatures = Ui.Styles.TabularDigits };
     private FolderWindow? _folderList;
     /// <summary>Passwords found in this session's folder runs, by file path (shown when the history is off).</summary>
     private readonly Dictionary<string, string> _folderPasswords = new();
@@ -40,11 +47,23 @@ public sealed partial class MainWindow
         show.FontSize = 12;
         show.Foreground = Palette.LinkBrush;
         show.VerticalAlignment = VerticalAlignment.Center;
-        var grid = L.Grid("Auto,*,Auto,Auto", columnSpacing: 14);
+        _stripSkip = L.Button("Skip file", () => SkipFolderFile("Skipped by user"), 0);
+        _stripSkip.Classes.Add("tool");
+        _stripSkip.Padding = new Thickness(8, 3);
+        _stripSkip.FontSize = 12;
+        _stripSkip.Foreground = Palette.LinkBrush;
+        _stripSkip.VerticalAlignment = VerticalAlignment.Center;
+        _stripSkip.IsEnabled = false;
+        _stripLimit.Foreground = Palette.DimBrush;
+        _stripLimit.IsVisible = false;
+        // Two lines, so the file name, the counts, the time left and both buttons fit at the window's minimum width.
+        var grid = L.Grid("Auto,*,Auto,Auto", rowSpacing: 2, columnSpacing: 14);
         grid.Put(_stripFolder, 0, 0);
         grid.Put(_stripFile, 0, 1);
-        grid.Put(_stripCounts, 0, 2);
-        grid.Put(show, 0, 3);
+        var second = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14, Children = { _stripCounts, _stripLimit } };
+        grid.Put(second, 1, 0, colSpan: 2);
+        grid.Put(_stripSkip, 0, 2, rowSpan: 2);
+        grid.Put(show, 0, 3, rowSpan: 2);
         _folderStrip = new Border
         {
             Padding = new Thickness(16, 5, 10, 5), Background = Palette.BandBrush, BorderBrush = Palette.LineBrush,
@@ -66,7 +85,7 @@ public sealed partial class MainWindow
         _folderStrip.IsVisible = true;
         _stripFolder.Inlines = [new Run("Folder: ") { Foreground = Palette.DimBrush }, new Run(q.Folder)];
         ToolTip.SetTip(_stripFolder, q.Folder);
-        var (found, notFound, _, _, _, left) = q.Counts();
+        var (found, notFound, _, _, _, left, userSkipped) = q.Counts();
         var attacked = q.Items.Where(i => i.State is not (FolderItemState.NotProtected or FolderItemState.Unreadable)).ToList();
         if (_folderActive && _folderCurrent is { State: FolderItemState.Pending } current)
         {
@@ -80,7 +99,79 @@ public sealed partial class MainWindow
             new Run("   not found ") { Foreground = Palette.DimBrush }, new Run(notFound.ToString()),
             new Run("   left ") { Foreground = Palette.DimBrush }, new Run(Math.Max(0, left).ToString()),
         ];
+        if (userSkipped > 0)
+        {
+            _stripCounts.Inlines.Add(new Run("   skipped ") { Foreground = Palette.DimBrush });
+            _stripCounts.Inlines.Add(new Run(userSkipped.ToString()) { Foreground = Palette.WarningBrush });
+        }
+        _stripSkip.IsEnabled = _folderActive && _folderSkip is null;
+        UpdateFolderLimit();
         _folderList?.Refresh(_folderActive ? _folderCurrent?.Path : null);
+    }
+
+    /// <summary>"left on this file: 1 h 12 min" while a file of a folder with a time limit is attacked.</summary>
+    private void UpdateFolderLimit()
+    {
+        if (_folderActive && _folderQueue?.TimeLimit is { } limit && _folderCurrent is { State: FolderItemState.Pending } item)
+        {
+            var left = limit - item.Elapsed;
+            if (left < TimeSpan.Zero) left = TimeSpan.Zero;
+            _stripLimit.Text = "left on this file: " + FolderQueue.LimitText(TimeSpan.FromMinutes(Math.Ceiling(left.TotalMinutes)));
+            _stripLimit.IsVisible = true;
+        }
+        else _stripLimit.IsVisible = false;
+    }
+
+    /// <summary>
+    /// Skip file or the time limit: gives up the current file of the folder run and goes on with the next one. Cancels the
+    /// attack like Stop does (its session state is saved, so the file can be resumed on its own later).
+    /// </summary>
+    private void SkipFolderFile(string reason)
+    {
+        if (!_folderActive || _folderStop || _folderSkip is not null) return;
+        _folderSkip = reason;
+        _stripSkip.IsEnabled = false;
+        DebugLog.Info("Folder run: skipping the current file: " + reason);
+        if (_cts is null) return;   // detection or setup: the folder loop skips the file before attacking it
+        Line("Please wait while skipping this file...", Palette.DimBrush);
+        _cts.Cancel();
+    }
+
+    /// <summary>Every second of a folder run: charges the time to the current file and gives it up at the time limit.</summary>
+    private void OnFolderTimer()
+    {
+        ChargeFolderClock();
+        if (!_folderActive || _folderQueue is not { } q || _folderCurrent is not { State: FolderItemState.Pending } item) return;
+        UpdateFolderLimit();
+        if (q.TimeLimit is { } limit && item.Elapsed >= limit)
+            SkipFolderFile("Time limit " + FolderQueue.LimitText(limit) + " reached");
+    }
+
+    /// <summary>Adds the wall-clock time since the last call to the current file, while it is pending (paused time included).</summary>
+    private void ChargeFolderClock()
+    {
+        var now = DateTime.UtcNow;
+        if (_folderActive && _folderCurrent is { State: FolderItemState.Pending } item && now > _folderTick) item.Elapsed += now - _folderTick;
+        _folderTick = now;
+    }
+
+    /// <summary>The pending skip reason, cleared; null when no skip was asked for or Stop overrides it.</summary>
+    private string? TakeFolderSkip()
+    {
+        var reason = _folderSkip;
+        _folderSkip = null;
+        return _folderStop || _closeConfirmed ? null : reason;
+    }
+
+    /// <summary>Marks <paramref name="item"/> skipped (unless it is already finished), logs why and saves the queue.</summary>
+    private void SkipFolderItem(FolderQueue queue, FolderItem item, string reason)
+    {
+        queue.Skip(item, reason);
+        if (item.State == FolderItemState.Skipped)
+            Log(LogKind.Warning, $"{Path.GetFileName(item.Path)}: {reason}; going on with the next file.");
+        SaveFolderQueue(queue);
+        SetRunning(true);
+        UpdateFolderStrip();
     }
 
     private void ShowFolderList()
@@ -195,6 +286,7 @@ public sealed partial class MainWindow
         _folderCurrent = null;
         _folderActive = true;
         _folderStop = false;
+        _folderSkip = null;
         _busyDialog = true;   // nothing else may start between two files
         _generatorView = true;
         _current = null;
@@ -205,7 +297,8 @@ public sealed partial class MainWindow
         UpdatePane();
         SetRunning(true);
         UpdateFolderStrip();
-        DebugLog.Info($"Folder run: {queue.Items.Count} file(s), choice {queue.Choice}, position {queue.Position}");
+        DebugLog.Info($"Folder run: {queue.Items.Count} file(s), choice {queue.Choice}, position {queue.Position}" +
+                      (queue.TimeLimit is { } limit ? ", time limit " + FolderQueue.LimitText(limit) : ""));
         Line($"Folder: {queue.Folder}", bold: true);
         var scenarios = LoadScenarios();
         if (queue.Choice is not (FolderPlan.Automatic or FolderPlan.Custom) && scenarios.All(s => s.Name != queue.Choice))
@@ -216,6 +309,7 @@ public sealed partial class MainWindow
         string? lastError = null;
         string? previousError = null;   // error of the previous attacked file, when it ended with one
         (PowerLimitSession? Session, bool Cancelled) power = (null, false);
+        var timer = _folderTimer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => OnFolderTimer());
         try
         {
             power = await PowerLimitGate.StartAsync(_settings, _devices, r => PowerLimitWindow.AskAsync(this, r), (k, m) => Log(k, m), CancellationToken.None);
@@ -229,6 +323,9 @@ public sealed partial class MainWindow
             {
                 queue.Position = queue.Items.IndexOf(item);
                 _folderCurrent = item;
+                _folderSkip = null;
+                _folderTick = DateTime.UtcNow;
+                timer.Start();
                 UpdateFolderStrip();
                 Detection det;
                 try { det = await Task.Run(() => FormatDetector.Detect(item.Path)); }
@@ -236,8 +333,15 @@ public sealed partial class MainWindow
                 {
                     det = new Detection { FilePath = item.Path, Message = ex.Message };
                 }
-                if (_folderStop || _closeConfirmed) { stopped = true; break; }
+                if (_folderStop || _closeConfirmed) { ChargeFolderClock(); SaveFolderQueue(queue); stopped = true; break; }
                 Line();
+                if (TakeFolderSkip() is { } skipReason)
+                {
+                    ChargeFolderClock();
+                    SkipFolderItem(queue, item, skipReason);
+                    previousError = null;
+                    continue;
+                }
                 if (det.Target is not { } target)
                 {
                     Log(LogKind.Error, $"{Path.GetFileName(item.Path)}: {det.Message ?? "nothing to attack."}");
@@ -265,7 +369,14 @@ public sealed partial class MainWindow
                     continue;
                 }
                 var plan = await CheckRepeatsAsync(target, steps, queue.RepeatFailed);
-                if (_folderStop || _closeConfirmed) { stopped = true; break; }
+                if (_folderStop || _closeConfirmed) { ChargeFolderClock(); SaveFolderQueue(queue); stopped = true; break; }
+                if (TakeFolderSkip() is { } setupSkip)
+                {
+                    ChargeFolderClock();
+                    SkipFolderItem(queue, item, setupSkip);
+                    previousError = null;
+                    continue;
+                }
                 var saved = SessionState.Load(_settings, target);
                 // An interrupted attack continues when it ran the folder's steps, possibly without some the repeat check
                 // skips (steps that failed before it started, or that it finished itself before it was stopped).
@@ -292,9 +403,18 @@ public sealed partial class MainWindow
                 catch (OperationCanceledException) when (_folderStop || _closeConfirmed)
                 {
                     // Stopped by the user while the attack was being set up: the file stays pending.
+                    ChargeFolderClock();
                     SaveFolderQueue(queue);
                     stopped = true;
                     break;
+                }
+                catch (OperationCanceledException) when (_folderSkip is not null)
+                {
+                    // Skipped (by the user or the time limit) while the attack was being set up.
+                    ChargeFolderClock();
+                    SkipFolderItem(queue, item, TakeFolderSkip()!);
+                    previousError = null;
+                    continue;
                 }
                 catch (Exception ex) when (ex is not OutOfMemoryException)
                 {
@@ -308,7 +428,17 @@ public sealed partial class MainWindow
                     break;
                 }
 
+                ChargeFolderClock();
                 if (result.Passwords.Count > 0) _folderPasswords[item.Path] = result.Passwords[0];
+                // Skip file or the time limit stopped the attack: the file is skipped and the run goes on. A found password
+                // wins over the skip, and an attack that ended by itself meanwhile is recorded as it ended.
+                string? skip = TakeFolderSkip();
+                if (skip is not null && result.Outcome == SessionOutcome.Stopped && result.Passwords.Count == 0)
+                {
+                    SkipFolderItem(queue, item, skip);
+                    previousError = null;
+                    continue;
+                }
                 lastError = result.Error;
                 // Environment errors and the same error on two files in a row (most likely the setup, not the files) keep
                 // this file pending and pause the run; a found password is always recorded.
@@ -317,7 +447,7 @@ public sealed partial class MainWindow
                 repeated = pause == FolderPause.RepeatedError;
                 previousError = result.Outcome == SessionOutcome.Error ? result.Error : null;
                 SaveFolderQueue(queue);
-                if (result.Outcome == SessionOutcome.Stopped || _folderStop || _closeConfirmed) { stopped = true; break; }
+                if (result.Outcome == SessionOutcome.Stopped && skip is null || _folderStop || _closeConfirmed) { stopped = true; break; }
                 if (environmentError || repeated) break;
                 SetRunning(true);
                 UpdateFolderStrip();
@@ -330,8 +460,11 @@ public sealed partial class MainWindow
                 power.Session.Dispose();
                 Log(LogKind.Info, "GPU power limit restored.");
             }
+            timer.Stop();
+            _folderTimer = null;
             _folderActive = false;
             _folderStop = false;
+            _folderSkip = null;
             _busyDialog = false;
             SetRunning(false);
             if (!_closeConfirmed) UpdateFolderStrip();
@@ -386,9 +519,10 @@ public sealed partial class MainWindow
     /// <summary>"Folder finished: ..." and one line per attacked file with its result.</summary>
     private void WriteFolderSummary(FolderQueue queue)
     {
-        var (found, notFound, unlocked, errors, skipped, _) = queue.Counts();
+        var (found, notFound, unlocked, errors, skipped, _, userSkipped) = queue.Counts();
         Line();
-        Log(LogKind.Step, $"Folder finished: {found} found, {notFound} not found, {unlocked} unlocked, {errors} error{(errors == 1 ? "" : "s")}, {skipped} skipped.");
+        Log(LogKind.Step, $"Folder finished: {found} found, {notFound} not found, {unlocked} unlocked, {errors} error{(errors == 1 ? "" : "s")}, " +
+                          $"{userSkipped} skipped, {skipped} not protected or unreadable.");
         foreach (var item in queue.Items)
         {
             string name = "  " + Path.GetRelativePath(queue.Folder, item.Path) + ": ";
@@ -410,6 +544,7 @@ public sealed partial class MainWindow
                     Line(name + (item.Message is { Length: > 0 } copy ? "unlocked, decrypted copy: " + copy : "key recovered"), Palette.DimBrush);
                     break;
                 case FolderItemState.Error: Line(name + "error, " + item.Message, Palette.ErrorBrush); break;
+                case FolderItemState.Skipped: Line(name + "skipped, " + item.Message, Palette.WarningBrush); break;
             }
         }
     }
@@ -453,7 +588,9 @@ public sealed partial class MainWindow
     /// RECOVERKIT_FOLDER_TEST=&lt;folder&gt;: runs folder mode on the folder without any click and exits. A saved
     /// queue of the folder is continued. RECOVERKIT_FOLDER_WORDLIST (and RECOVERKIT_FOLDER_MASK) give custom steps,
     /// RECOVERKIT_FOLDER_CHOICE a scenario; RECOVERKIT_FOLDER_STOP_AT=&lt;file name&gt; with RECOVERKIT_FOLDER_STOP_AFTER=&lt;s&gt;
-    /// presses Stop that long into that file; RECOVERKIT_FOLDER_SHOTS=&lt;dir&gt; saves window images.
+    /// presses Stop that long into that file; RECOVERKIT_FOLDER_SKIP_AT / RECOVERKIT_FOLDER_SKIP_AFTER press Skip file the
+    /// same way; RECOVERKIT_FOLDER_LIMIT_SECONDS sets the per-file time limit of a new queue;
+    /// RECOVERKIT_FOLDER_SHOTS=&lt;dir&gt; saves window images.
     /// </summary>
     internal async Task DebugFolderRunAsync(string folder)
     {
@@ -475,14 +612,20 @@ public sealed partial class MainWindow
         if (queue is null)
         {
             queue = await Task.Run(() => FolderQueue.Scan(folder, p => FormatDetector.Detect(p), CancellationToken.None));
-            if (Environment.GetEnvironmentVariable("RECOVERKIT_FOLDER_WORDLIST") is { Length: > 0 } wordlist)
+            string? wordlist = Environment.GetEnvironmentVariable("RECOVERKIT_FOLDER_WORDLIST");
+            string? mask = Environment.GetEnvironmentVariable("RECOVERKIT_FOLDER_MASK");
+            if (wordlist is { Length: > 0 } || mask is { Length: > 0 })
             {
                 queue.Choice = FolderPlan.Custom;
-                queue.CustomSteps = [new AttackSpec { Kind = AttackKind.Dictionary, Rules = RulesPreset.AsIs, Dictionaries = [wordlist, null, null, null] }];
-                if (Environment.GetEnvironmentVariable("RECOVERKIT_FOLDER_MASK") is { Length: > 0 } mask)
+                queue.CustomSteps = [];
+                if (wordlist is { Length: > 0 })
+                    queue.CustomSteps.Add(new AttackSpec { Kind = AttackKind.Dictionary, Rules = RulesPreset.AsIs, Dictionaries = [wordlist, null, null, null] });
+                if (mask is { Length: > 0 })
                     queue.CustomSteps.Add(new AttackSpec { Kind = AttackKind.Mask, HashcatMask = mask });
             }
             else if (Environment.GetEnvironmentVariable("RECOVERKIT_FOLDER_CHOICE") is { Length: > 0 } choice) queue.Choice = choice;
+            if (double.TryParse(Environment.GetEnvironmentVariable("RECOVERKIT_FOLDER_LIMIT_SECONDS"), out var limitSeconds) && limitSeconds > 0)
+                queue.TimeLimit = TimeSpan.FromSeconds(limitSeconds);
             var setup = new FolderWindow(folder, _settings, LoadScenarios(), ChooseCustomStepsAsync, queue);
             setup.Show(this);
             await Shot(setup, "folder-setup");
@@ -490,6 +633,9 @@ public sealed partial class MainWindow
         }
         string? stopAt = Environment.GetEnvironmentVariable("RECOVERKIT_FOLDER_STOP_AT");
         double stopAfter = double.TryParse(Environment.GetEnvironmentVariable("RECOVERKIT_FOLDER_STOP_AFTER"), out var s) ? s : 5;
+        string? skipAt = Environment.GetEnvironmentVariable("RECOVERKIT_FOLDER_SKIP_AT");
+        double skipAfter = double.TryParse(Environment.GetEnvironmentVariable("RECOVERKIT_FOLDER_SKIP_AFTER"), out var k) ? k : 5;
+        DateTime? skipReached = null;
         var run = RunFolderAsync(queue);
         DateTime? reached = null;
         bool shot = false;
@@ -508,13 +654,24 @@ public sealed partial class MainWindow
                     stopAt = null;
                 }
             }
+            if (skipAt is not null && _folderCurrent is { } sk && Path.GetFileName(sk.Path) == skipAt && _cts is not null)
+            {
+                skipReached ??= DateTime.UtcNow;
+                if ((DateTime.UtcNow - skipReached.Value).TotalSeconds >= skipAfter)
+                {
+                    Say($"pressing Skip file in {skipAt}");
+                    if (_stripLimit.IsVisible) Say("strip: " + _stripLimit.Text);
+                    SkipFolderFile("Skipped by user");
+                    skipAt = null;
+                }
+            }
         }
         await run;
         await Shot(this, "folder-end");
         ShowFolderList();
         if (_folderList is { } list) { await Shot(list, "folder-list"); list.Close(); }
         foreach (var item in queue.Items)
-            Say($"{Path.GetRelativePath(queue.Folder, item.Path)}: {item.State}{(item.Message is { } m ? " (" + m + ")" : "")}");
+            Say($"{Path.GetRelativePath(queue.Folder, item.Path)}: {item.State}{(item.Message is { } m ? " (" + m + ")" : "")}, elapsed {item.Elapsed.TotalSeconds:0.0} s");
         Say("queue file " + (File.Exists(FolderQueue.DefaultPath) ? "kept" : "deleted"));
     }
 #endif

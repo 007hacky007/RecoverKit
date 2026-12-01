@@ -1274,7 +1274,9 @@ public sealed partial class MainWindow : Window
             result = new SessionResult { Outcome = SessionOutcome.Error, Error = ex.Message };
             _runStartFailed = ex is System.ComponentModel.Win32Exception || SmartAppControl.IsPolicyBlock(ex);
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException && FinishRecorder(recorder, ex))
+        catch (Exception ex) when (ex is not OutOfMemoryException && FinishRecorder(recorder, ex is OperationCanceledException
+                                       ? HistoryResult(new SessionResult { Outcome = SessionOutcome.Stopped }, ex.Message)
+                                       : new SessionResult { Outcome = SessionOutcome.Error, Error = ex.Message }))
         {
             throw;   // never reached: the filter closes the history row and lets the exception go on
         }
@@ -1290,7 +1292,7 @@ public sealed partial class MainWindow : Window
             SetRunning(false);
             _settings.Save();
         }
-        recorder?.Finish(result);
+        recorder?.Finish(HistoryResult(result));
         if (_closeConfirmed) return result;   // the window is closing; nothing more to show
         FinishLive(result);
         if (result.Passwords.Count > 0 && result.Outcome is SessionOutcome.Error or SessionOutcome.Stopped)
@@ -1382,10 +1384,28 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Closes the history row of a run that ended with an unexpected exception; always false (an exception filter).</summary>
-    private static bool FinishRecorder(HistoryRecorder? recorder, Exception ex)
+    private static bool FinishRecorder(HistoryRecorder? recorder, SessionResult result)
     {
-        recorder?.Finish(new SessionResult { Outcome = SessionOutcome.Error, Error = ex.Message });
+        recorder?.Finish(result);
         return false;
+    }
+
+    /// <summary>
+    /// What the history records for <paramref name="r"/>: a folder file skipped (Skip file or the time limit) without a find
+    /// is a stopped run whose error text says why. <paramref name="cancelled"/>: the error text of a cancellation that
+    /// was not a skip (recorded as an error, as before).
+    /// </summary>
+    private SessionResult HistoryResult(SessionResult r, string? cancelled = null)
+    {
+        bool skipped = _folderActive && _folderSkip is not null && !_folderStop && !_closeConfirmed
+                       && r.Outcome == SessionOutcome.Stopped && r.Passwords.Count == 0;
+        if (!skipped)
+            return cancelled is null ? r : new SessionResult { Outcome = SessionOutcome.Error, Error = cancelled };
+        return new SessionResult
+        {
+            Outcome = SessionOutcome.Stopped, Passwords = r.Passwords, PossiblePasswords = r.PossiblePasswords, Key = r.Key,
+            DecryptedCopy = r.DecryptedCopy, Error = r.Error is { Length: > 0 } e ? e + " " + _folderSkip : _folderSkip,
+        };
     }
 
     /// <summary>Shows a weak protection that can be undone right away: its password and a save link.</summary>

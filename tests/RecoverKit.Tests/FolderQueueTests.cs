@@ -145,7 +145,7 @@ public sealed class FolderQueueTests : IDisposable
         Assert.DoesNotContain(q.Items, i => i.Message == "secret");
         Assert.Equal(5, q.Position);
         Assert.Same(q.Items[5], q.Next());
-        Assert.Equal((2, 1, 1, 1, 0, 1), q.Counts());
+        Assert.Equal((2, 1, 1, 1, 0, 1, 0), q.Counts());
     }
 
     [Fact]
@@ -226,7 +226,7 @@ public sealed class FolderQueueTests : IDisposable
         var loaded = FolderQueue.Load(path)!;
         Assert.Equal(2, loaded.Position);
         Assert.Equal("f2.zip", loaded.Next()!.Path);
-        Assert.Equal((1, 1, 0, 0, 0, 1), loaded.Counts());
+        Assert.Equal((1, 1, 0, 0, 0, 1, 0), loaded.Counts());
     }
 
     [Fact]
@@ -352,5 +352,64 @@ public sealed class FolderQueueTests : IDisposable
         var loaded = FolderQueue.Load(path)!;
         Assert.True(loaded.RepeatFailed);
         Assert.Equal(FolderItemState.AlreadyTried, loaded.Items[1].State);
+    }
+
+    [Fact]
+    public void SkipMarksItemAndNextMovesOn()
+    {
+        var q = Queue(FolderItemState.Pending, FolderItemState.Pending);
+        var first = q.Next()!;
+        q.Skip(first, "Skipped by user");
+        Assert.Equal(FolderItemState.Skipped, first.State);
+        Assert.Equal("Skipped by user", first.Message);
+        Assert.Equal("f1.zip", q.Next()!.Path);
+        q.Position = 0;
+        Assert.Equal("f1.zip", q.Next()!.Path);
+    }
+
+    [Fact]
+    public void SkipDoesNotOverwriteFound()
+    {
+        var q = Queue(FolderItemState.Pending, FolderItemState.Pending);
+        q.Complete(q.Items[0], new SessionResult { Outcome = SessionOutcome.Stopped, Passwords = ["secret"] });
+        q.Skip(q.Items[0], "Time limit 1 min reached");
+        Assert.Equal(FolderItemState.Found, q.Items[0].State);
+        Assert.Null(q.Items[0].Message);
+    }
+
+    [Fact]
+    public void ElapsedAndTimeLimitRoundTrip()
+    {
+        var q = Queue(FolderItemState.Pending, FolderItemState.Skipped);
+        Assert.Null(q.TimeLimit);
+        q.TimeLimit = TimeSpan.FromMinutes(150);
+        q.Items[0].Elapsed = TimeSpan.FromSeconds(4321);
+        q.Items[1].Message = "Time limit 2 h 30 min reached";
+        var path = Path.Combine(_dir, "folder-queue.json");
+        q.Save(path);
+        var loaded = FolderQueue.Load(path)!;
+        Assert.Equal(TimeSpan.FromMinutes(150), loaded.TimeLimit);
+        Assert.Equal(TimeSpan.FromSeconds(4321), loaded.Items[0].Elapsed);
+        Assert.Equal(FolderItemState.Skipped, loaded.Items[1].State);
+        Assert.Equal("Time limit 2 h 30 min reached", loaded.Items[1].Message);
+    }
+
+    [Fact]
+    public void LimitTextFormats()
+    {
+        Assert.Equal("2 h 30 min", FolderQueue.LimitText(TimeSpan.FromMinutes(150)));
+        Assert.Equal("45 min", FolderQueue.LimitText(TimeSpan.FromMinutes(45)));
+        Assert.Equal("3 h", FolderQueue.LimitText(TimeSpan.FromMinutes(180)));
+    }
+
+    [Fact]
+    public void SkippedIsCountedSeparately()
+    {
+        var q = Queue(FolderItemState.Skipped, FolderItemState.NotProtected, FolderItemState.Pending);
+        var counts = q.Counts();
+        Assert.Equal(1, counts.UserSkipped);
+        Assert.Equal(1, counts.Skipped);
+        Assert.Equal(1, counts.Left);
+        Assert.Equal(0, counts.NotFound);
     }
 }

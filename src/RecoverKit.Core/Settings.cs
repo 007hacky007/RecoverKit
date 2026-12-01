@@ -68,6 +68,8 @@ public sealed class Settings
     public int GpuDutyPercent { get; set; } = 100;            // share of time the GPU works (100 = always); rests in between
     /// <summary>Record every attack run in the history database (<see cref="HistoryPath"/>).</summary>
     public bool KeepHistory { get; set; } = true;
+    /// <summary>Per-file time limit (minutes) prefilled for the next folder run; 0 means off.</summary>
+    public int FolderTimeLimitMinutes { get; set; }
     public bool GpuPowerLimit { get; set; }                   // NVIDIA power limit during attacks (asks for admin rights per attack)
     public Dictionary<int, int> GpuPowerWatts { get; set; } = new();   // nvidia-smi GPU index -> watts
 

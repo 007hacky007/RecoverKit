@@ -6,8 +6,11 @@ using RecoverKit.Core.Hashcat;
 
 namespace RecoverKit.Core.Folder;
 
-/// <summary>AlreadyTried: every chosen attack already ran to the end on the file without a find, so it was not attacked again.</summary>
-public enum FolderItemState { Pending, Found, NotFound, Unlocked, Error, NotProtected, Unreadable, AlreadyTried }
+/// <summary>
+/// AlreadyTried: every chosen attack already ran to the end on the file without a find, so it was not attacked again.
+/// Skipped: the user skipped the file or its time limit ran out; its saved session state is kept, so it can be resumed on its own.
+/// </summary>
+public enum FolderItemState { Pending, Found, NotFound, Unlocked, Error, NotProtected, Unreadable, AlreadyTried, Skipped }
 
 /// <summary>Whether a folder run pauses at the file just attacked, and why.</summary>
 public enum FolderPause { None, Environment, RepeatedError }
@@ -23,6 +26,8 @@ public sealed class FolderItem
     public FolderItemState State { get; set; }
     /// <summary>Why the file is skipped or failed; for Unlocked, the decrypted copy. Never a password.</summary>
     public string? Message { get; set; }
+    /// <summary>Wall-clock time the file was attacked over all runs of the folder (paused time included).</summary>
+    public TimeSpan Elapsed { get; set; }
 }
 
 /// <summary>The files of a folder run, the attack choice and how far the run got. Saved as JSON so a stopped run can continue.</summary>
@@ -41,6 +46,8 @@ public sealed class FolderQueue
     public string? PausedError { get; set; }
     /// <summary>Run attacks that already ran to the end on a file without a find again, instead of skipping them.</summary>
     public bool RepeatFailed { get; set; }
+    /// <summary>Wall-clock time after which a file is given up and skipped; null means no limit.</summary>
+    public TimeSpan? TimeLimit { get; set; }
 
     public static string DefaultPath => System.IO.Path.Combine(Settings.AppDataDir, "folder-queue.json");
 
@@ -137,6 +144,28 @@ public sealed class FolderQueue
         for (int i = Math.Max(0, Position); i < Items.Count; i++)
             if (Items[i].State == FolderItemState.Pending) return Items[i];
         return null;
+    }
+
+    /// <summary>
+    /// Marks a pending file as skipped with <paramref name="reason"/> and moves the run past it. Does nothing on a file
+    /// that is already finished, so a found password is never overwritten by a skip.
+    /// </summary>
+    public void Skip(FolderItem item, string reason)
+    {
+        if (item.State != FolderItemState.Pending) return;
+        item.State = FolderItemState.Skipped;
+        item.Message = reason;
+        int index = Items.IndexOf(item);
+        if (index >= 0 && Position <= index) Position = index + 1;
+    }
+
+    /// <summary>A time limit as "2 h 30 min", "45 min" or "3 h" (whole minutes).</summary>
+    public static string LimitText(TimeSpan limit)
+    {
+        long minutes = Math.Max(0, (long)Math.Round(limit.TotalMinutes));
+        long h = minutes / 60, m = minutes % 60;
+        if (h == 0) return m + " min";
+        return m == 0 ? h + " h" : h + " h " + m + " min";
     }
 
     /// <summary>
@@ -247,12 +276,13 @@ public sealed class FolderQueue
 
     /// <summary>
     /// NotFound includes already tried files; Skipped counts files that were not attacked (not protected or unreadable);
-    /// Left counts pending files.
+    /// Left counts pending files; UserSkipped counts files skipped by the user or by the time limit.
     /// </summary>
-    public (int Found, int NotFound, int Unlocked, int Errors, int Skipped, int Left) Counts()
+    public (int Found, int NotFound, int Unlocked, int Errors, int Skipped, int Left, int UserSkipped) Counts()
     {
         int Count(params FolderItemState[] states) => Items.Count(i => states.Contains(i.State));
         return (Count(FolderItemState.Found), Count(FolderItemState.NotFound, FolderItemState.AlreadyTried), Count(FolderItemState.Unlocked),
-            Count(FolderItemState.Error), Count(FolderItemState.NotProtected, FolderItemState.Unreadable), Count(FolderItemState.Pending));
+            Count(FolderItemState.Error), Count(FolderItemState.NotProtected, FolderItemState.Unreadable), Count(FolderItemState.Pending),
+            Count(FolderItemState.Skipped));
     }
 }

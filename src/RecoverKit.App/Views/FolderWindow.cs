@@ -34,6 +34,10 @@ internal sealed class FolderWindow : Window
     private readonly TextBlock _customText = L.Text("", dim: true, wrap: true);
     private readonly TextBlock _warning = L.Text("", wrap: true);
     private readonly CheckBox _repeat = new() { Content = "Repeat attacks that already failed on this file", IsChecked = false, IsVisible = false };
+    private readonly CheckBox _limit = new() { Content = "Give up on a file after", IsChecked = false, VerticalAlignment = VerticalAlignment.Center };
+    private readonly NumericUpDown _limitHours = L.Number(0, 999, 0, 110);
+    private readonly NumericUpDown _limitMinutes = L.Number(0, 59, 0, 110);
+    private readonly Settings? _settings;
     private readonly Button? _start;
     private readonly CancellationTokenSource _scanCts = new();
     private FolderQueue? _queue;
@@ -52,6 +56,13 @@ internal sealed class FolderWindow : Window
         : this(folder, setup: true)
     {
         _chooseCustom = chooseCustom;
+        _settings = settings;
+        if (settings.FolderTimeLimitMinutes > 0)
+        {
+            _limit.IsChecked = true;
+            _limitHours.Value = Math.Min(999, settings.FolderTimeLimitMinutes / 60);
+            _limitMinutes.Value = settings.FolderTimeLimitMinutes % 60;
+        }
         _choice.Items.Add(FolderPlan.Automatic);
         foreach (var s in scenarios) _choice.Items.Add(s.Name);
         _choice.Items.Add(CustomLabel);
@@ -137,7 +148,9 @@ internal sealed class FolderWindow : Window
         {
             var label = L.Text("Attack:", bold: true);
             var choiceRow = L.Row(label, _choice, _chooseButton);
-            body.Put(L.Column(6, choiceRow, _customText, _repeat, _warning), 5, 0);
+            Control Unit(string text) { var t = L.Text(text); t.VerticalAlignment = VerticalAlignment.Center; return t; }
+            var limitRow = L.Row(_limit, _limitHours, Unit("h"), _limitMinutes, Unit("min"));
+            body.Put(L.Column(6, choiceRow, _customText, _repeat, limitRow, _warning), 5, 0);
         }
         body.RowDefinitions[3].MinHeight = 160;
 
@@ -199,7 +212,7 @@ internal sealed class FolderWindow : Window
         if (!_setup) CurrentPath = currentPath;
         _list.ItemsSource = null;
         _list.ItemsSource = _queue.Items.ToList();
-        var (found, notFound, unlocked, errors, skipped, left) = _queue.Counts();
+        var (found, notFound, unlocked, errors, skipped, left, userSkipped) = _queue.Counts();
         if (_setup)
         {
             int notProtected = _queue.Items.Count(i => i.State == FolderItemState.NotProtected);
@@ -209,7 +222,7 @@ internal sealed class FolderWindow : Window
             _start!.IsEnabled = left > 0;
         }
         else
-            _counts.Text = $"{found} found, {notFound} not found, {unlocked} unlocked, {Plural(errors, "error")}, {skipped} skipped, {left} left.";
+            _counts.Text = $"{found} found, {notFound} not found, {unlocked} unlocked, {Plural(errors, "error")}, {userSkipped} skipped, {skipped} not protected or unreadable, {left} left.";
     }
 
     private static string Plural(int n, string word) => $"{n} {word}{(n == 1 ? "" : "s")}";
@@ -251,6 +264,7 @@ internal sealed class FolderWindow : Window
         FolderItemState.Unlocked => "unlocked (decrypted copy)",
         FolderItemState.Error => "error: " + item.Message,
         FolderItemState.NotProtected => "not protected",
+        FolderItemState.Skipped => item.Message is { Length: > 0 } reason ? "skipped: " + reason : "skipped",
         _ => item.Message is { Length: > 0 } m ? "unreadable: " + m : "unreadable",
     };
 
@@ -259,6 +273,7 @@ internal sealed class FolderWindow : Window
         FolderItemState.Found or FolderItemState.Unlocked => Palette.SuccessBrush,
         FolderItemState.NotFound or FolderItemState.AlreadyTried or FolderItemState.Error => Palette.ErrorBrush,
         FolderItemState.Pending => Palette.ForegroundBrush,
+        FolderItemState.Skipped => Palette.WarningBrush,
         _ => Palette.DimBrush,
     };
 
@@ -289,9 +304,15 @@ internal sealed class FolderWindow : Window
         return true;
     }
 
-    private void StartRun()
+    private async void StartRun()
     {
         if (_queue is null || _queue.Counts().Left == 0) return;
+        int limitMinutes = _limitHours.IntValue() * 60 + _limitMinutes.IntValue();
+        if (_limit.IsChecked == true && limitMinutes == 0)
+        {
+            await Msg.Warn(this, "Enter the hours or minutes after which a file is given up, or untick the time limit.");
+            return;
+        }
         if (_choice.SelectedItem as string == CustomLabel)
         {
             if (_customSteps is null) return;
@@ -304,6 +325,12 @@ internal sealed class FolderWindow : Window
             _queue.CustomSteps = null;
         }
         _queue.RepeatFailed = _repeat.IsVisible && _repeat.IsChecked == true;
+        _queue.TimeLimit = _limit.IsChecked == true ? TimeSpan.FromMinutes(limitMinutes) : null;
+        if (_settings is not null)
+        {
+            _settings.FolderTimeLimitMinutes = _limit.IsChecked == true ? limitMinutes : 0;
+            _settings.Save();
+        }
         Result = _queue;
         Close();
     }
