@@ -10,8 +10,8 @@ All notable changes to RecoverKit. Downloads are on the
   setup has "Give up on a file after [h] hours [m] minutes" (off by default, remembered). Time spent
   on a file carries over when a folder run is stopped and continued. Skipped files show the reason
   and are not retried when the folder is continued.
-- Repeat check: attacks that already ran to the end on the same file are skipped with a log line,
-  and a file whose chosen attacks all failed before is not attacked ("already tried" in the folder
+- Repeat check: attacks that already ran to the end on the same file are skipped with a log line
+  and shown as skipped steps in the attack history, and a file whose chosen attacks all failed before is not attacked ("already tried" in the folder
   list). "Repeat attacks that already failed on this file" in the wizard and folder setup turns it
   off. A notice lists earlier failed attacks that used other settings. Needs attack history.
 - Intel Arc on Windows: GPU temperature (plus power and fan when readable) through Intel's Graphics

@@ -284,4 +284,42 @@ public sealed class HistoryRecorderTests : IDisposable
         _events.Exhaust(0, new AttackSpec { Kind = AttackKind.Mask, HashcatMask = "?d" });
         Assert.Empty(Store.Exhausted(SessionState.KeyFor(Target)));
     }
+    [Fact]
+    public void RepeatCheckSkipsAreRecordedAsSkippedSteps()
+    {
+        var recorder = Attach();
+        var mask = new AttackSpec { Kind = AttackKind.Mask, HashcatMask = "?d?d" };
+        var earlier = new ExhaustedStep("fp", mask.Describe(), new DateTime(2026, 11, 28, 10, 0, 0, DateTimeKind.Utc), 7);
+        recorder.RecordSkipped(mask, earlier);
+        _events.Start(0, "Brute force 1-4", 1000);
+        _events.Progress(1000);
+        recorder.Finish(new SessionResult { Outcome = SessionOutcome.NotFound });
+        var steps = OnlyRun().Steps;
+        Assert.Equal(2, steps.Count);
+        Assert.Equal(StepResult.Skipped, steps[0].Result);
+        Assert.Equal(mask.Describe(), steps[0].Description);
+        Assert.Equal(HistoryText.SkippedReason(earlier), steps[0].Reason);
+        Assert.StartsWith("already ran to the end on this file on ", steps[0].Reason);
+        Assert.Equal(0, steps[0].Tested);
+        Assert.Equal(StepResult.Exhausted, steps[1].Result);
+        Assert.Equal("Brute force 1-4", steps[1].Description);
+    }
+
+    [Fact]
+    public void NoExhaustedRowWithoutARunRow()
+    {
+        // BeginRun fails (the folder cannot be created); even when the database works again later, no row may
+        // point at a run that was never recorded.
+        string blocker = Path.Combine(_dir, "blocked");
+        File.WriteAllText(blocker, "");
+        string db = Path.Combine(blocker, "history.db");
+        var store = new HistoryStore(db);
+        Attach(store: store);
+        File.Delete(blocker);
+        Directory.CreateDirectory(blocker);
+        var mask = new AttackSpec { Kind = AttackKind.Mask, HashcatMask = "?d" };
+        _events.Start(0, mask.Describe(), 10);
+        _events.Exhaust(0, mask);
+        Assert.Empty(new HistoryStore(db).Exhausted(SessionState.KeyFor(Target)));
+    }
 }

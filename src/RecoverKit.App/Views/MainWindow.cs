@@ -1182,7 +1182,7 @@ public sealed partial class MainWindow : Window
                 Log(LogKind.Warning, HistoryText.AllTriedLine);
                 return;
             }
-            await RunAsync(plan?.Kept ?? steps, null, w.ScenarioName is { } sn ? "Scenario: " + sn : null);
+            await RunAsync(plan?.Kept ?? steps, null, w.ScenarioName is { } sn ? "Scenario: " + sn : null, skipped: plan?.Skipped);
         }
     }
 
@@ -1233,8 +1233,10 @@ public sealed partial class MainWindow : Window
     /// <summary>
     /// Attacks the current file. <paramref name="unattended"/> (folder mode) shows no password-found window,
     /// copies nothing to the clipboard, does not open the Dependencies page and leaves the GPU power limit to the caller.
+    /// <paramref name="skipped"/> are the steps the repeat check dropped; they are recorded in the run's history as Skipped.
     /// </summary>
-    private async Task<SessionResult> RunAsync(IReadOnlyList<AttackSpec> steps, SessionState? resume, string? badge = null, bool unattended = false)
+    private async Task<SessionResult> RunAsync(IReadOnlyList<AttackSpec> steps, SessionState? resume, string? badge = null, bool unattended = false,
+        IReadOnlyList<(AttackSpec Step, ExhaustedStep Earlier)>? skipped = null)
     {
         var det = _current!;
         var target = det.Target!;
@@ -1263,6 +1265,8 @@ public sealed partial class MainWindow : Window
         session.Status += s => _latest = s;
         session.Thermal += e => Dispatcher.UIThread.Post(() => OnThermal(e));
         var recorder = HistoryRecorder.Attach(session, _settings, _history, target, det.FilePath, folderMode: unattended, _devices);
+        if (recorder is not null)
+            foreach (var (step, earlier) in skipped ?? []) recorder.RecordSkipped(step, earlier);
 
         SessionResult result;
         var token = _cts.Token;

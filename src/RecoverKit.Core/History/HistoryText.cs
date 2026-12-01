@@ -37,6 +37,9 @@ public static class HistoryText
     public static string SkippedLine(AttackSpec step, ExhaustedStep earlier) =>
         $"Skipped: {step.Describe()}, already ran to the end on this file on {Date(earlier.AtUtc)} without finding the password.";
 
+    /// <summary>The history reason of a step the repeat check skipped: "already ran to the end on this file on 28.11.2026".</summary>
+    public static string SkippedReason(ExhaustedStep earlier) => $"already ran to the end on this file on {Date(earlier.AtUtc)}";
+
     /// <summary>"Tried before with other attacks, not found: a (date), b (date), and N more"; at most 5 listed, "" when empty.</summary>
     public static string OtherAttacksLine(IReadOnlyList<ExhaustedStep> others)
     {

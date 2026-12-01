@@ -69,6 +69,20 @@ public sealed class HistoryRecorder
         return recorder;
     }
 
+    /// <summary>
+    /// Records a step the repeat check dropped before the run started, as a Skipped step (index -1: the session never
+    /// numbered it). Call right after <see cref="Attach"/> and before the session starts.
+    /// </summary>
+    public void RecordSkipped(AttackSpec step, ExhaustedStep earlier)
+    {
+        lock (_gate)
+        {
+            if (_finished) return;
+            _steps.Add(new HistoryStep(-1, step.Describe(), StepResult.Skipped, HistoryText.SkippedReason(earlier), 0, 0, 0, TimeSpan.Zero));
+            Save();
+        }
+    }
+
     private void OnStepStarted(int index, int count, string description, BigInteger keyspace)
     {
         lock (_gate)
@@ -97,7 +111,8 @@ public sealed class HistoryRecorder
     {
         lock (_gate)
         {
-            if (_finished || !StepFingerprint.Eligible(spec)) return;
+            // No run row (BeginRun failed): an exhausted row would point at no run.
+            if (_finished || _runId == 0 || !StepFingerprint.Eligible(spec)) return;
             DateTime at = _clock();
             Safe(() =>
             {

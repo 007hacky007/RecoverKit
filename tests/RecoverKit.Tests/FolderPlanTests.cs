@@ -169,4 +169,13 @@ public sealed class FolderPlanTests
         // Skipped steps are matched by reference: an equal step that is not the skipped instance does not count.
         Assert.False(FolderPlan.CanResume([Mask], full, [Dictionary]));
     }
+    [Fact]
+    public void NotInKeepsOnlySkippedStepsTheSavedRunDoesNotInclude()
+    {
+        var earlier = new RecoverKit.Core.History.ExhaustedStep("fp", "x", DateTime.UtcNow, 1);
+        List<AttackSpec> full = [Dictionary, Mask, Brute];
+        // A fresh copy as loaded from the saved session: matched by description, not by reference.
+        var left = FolderPlan.NotIn([(full[0], earlier), (full[1], earlier)], [Mask, Brute]);
+        Assert.Same(full[0], Assert.Single(left).Step);
+    }
 }

@@ -63,6 +63,14 @@ public static class FolderPlan
         return can[0, 0];
     }
 
+    /// <summary>The skipped steps an interrupted attack's saved steps do not include (compared by description, like <see cref="CanResume"/>).</summary>
+    public static IReadOnlyList<(AttackSpec Step, History.ExhaustedStep Earlier)> NotIn(
+        IReadOnlyList<(AttackSpec Step, History.ExhaustedStep Earlier)> skipped, IReadOnlyList<AttackSpec> saved)
+    {
+        var savedTexts = new HashSet<string>(Compared(saved), StringComparer.Ordinal);
+        return skipped.Where(x => !savedTexts.Contains(x.Step.Describe())).ToList();
+    }
+
     private static bool Counted(AttackSpec s) => s.Label is null && !PlannerAdded(s);
 
     private static IEnumerable<string> Compared(IEnumerable<AttackSpec> steps)

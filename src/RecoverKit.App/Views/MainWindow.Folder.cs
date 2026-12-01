@@ -25,9 +25,9 @@ public sealed partial class MainWindow
     private bool _folderActive, _folderStop;
     /// <summary>Why the current file is being skipped (Skip file or the time limit), until the folder loop handles it.</summary>
     private string? _folderSkip;
-    /// <summary>Adds the attack time of the current file to <see cref="FolderItem.Elapsed"/> and enforces the time limit.</summary>
-    private DispatcherTimer? _folderTimer;
     private DateTime _folderTick;
+    /// <summary>When the folder queue was last saved, so a running file's elapsed time is saved at least every minute.</summary>
+    private DateTime _folderSaved;
     private Button _stripSkip = null!;
     private readonly TextBlock _stripLimit = new() { FontSize = 12, VerticalAlignment = VerticalAlignment.Center, FontFeatures = Ui.Styles.TabularDigits };
     private FolderWindow? _folderList;
@@ -145,6 +145,16 @@ public sealed partial class MainWindow
         UpdateFolderLimit();
         if (q.TimeLimit is { } limit && item.Elapsed >= limit)
             SkipFolderFile("Time limit " + FolderQueue.LimitText(limit) + " reached");
+        else if (DateTime.UtcNow - _folderSaved >= TimeSpan.FromSeconds(60))
+        {
+            // A crash or power loss then costs at most a minute of the file's elapsed time.
+            _folderSaved = DateTime.UtcNow;
+            try { q.Save(FolderQueue.DefaultPath); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                DebugLog.Warn("The folder run could not be saved: " + ex.Message);
+            }
+        }
     }
 
     /// <summary>Adds the wall-clock time since the last call to the current file, while it is pending (paused time included).</summary>
@@ -269,6 +279,7 @@ public sealed partial class MainWindow
 
     private void SaveFolderQueue(FolderQueue queue)
     {
+        _folderSaved = DateTime.UtcNow;
         try { queue.Save(FolderQueue.DefaultPath); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -309,7 +320,7 @@ public sealed partial class MainWindow
         string? lastError = null;
         string? previousError = null;   // error of the previous attacked file, when it ended with one
         (PowerLimitSession? Session, bool Cancelled) power = (null, false);
-        var timer = _folderTimer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => OnFolderTimer());
+        var timer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => OnFolderTimer());
         try
         {
             power = await PowerLimitGate.StartAsync(_settings, _devices, r => PowerLimitWindow.AskAsync(this, r), (k, m) => Log(k, m), CancellationToken.None);
@@ -382,6 +393,10 @@ public sealed partial class MainWindow
                 // skips (steps that failed before it started, or that it finished itself before it was stopped).
                 bool resume = saved is not null && FolderPlan.CanResume(saved.Steps, steps, plan?.Skipped.Select(x => x.Step).ToList() ?? []);
                 if (saved is not null && !resume) Log(LogKind.Info, "An interrupted attack of this file used other steps; starting the folder's steps.");
+                // On resume the saved steps run; only the skipped steps the interrupted attack did not include are skipped now.
+                IReadOnlyList<(AttackSpec Step, ExhaustedStep Earlier)>? skippedNow = plan is null ? null
+                    : resume ? FolderPlan.NotIn(plan.Skipped, saved!.Steps) : plan.Skipped;
+                if (resume && plan is not null) LogRepeatPlan(plan with { Skipped = skippedNow! }, steps.Count);
                 if (!resume && plan is not null)
                 {
                     LogRepeatPlan(plan, steps.Count);
@@ -399,7 +414,7 @@ public sealed partial class MainWindow
                     steps = plan.Kept.ToList();
                 }
                 SessionResult result;
-                try { result = await RunAsync(resume ? saved!.Steps : steps, resume ? saved : null, FolderBadge(queue, target, scenarios), unattended: true); }
+                try { result = await RunAsync(resume ? saved!.Steps : steps, resume ? saved : null, FolderBadge(queue, target, scenarios), unattended: true, skipped: skippedNow); }
                 catch (OperationCanceledException) when (_folderStop || _closeConfirmed)
                 {
                     // Stopped by the user while the attack was being set up: the file stays pending.
@@ -461,7 +476,6 @@ public sealed partial class MainWindow
                 Log(LogKind.Info, "GPU power limit restored.");
             }
             timer.Stop();
-            _folderTimer = null;
             _folderActive = false;
             _folderStop = false;
             _folderSkip = null;
