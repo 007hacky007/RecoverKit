@@ -116,7 +116,8 @@ public static class BenchmarkSetup
             name = source?.Name;
             return SensorsLine(source is null ? [] : GpuTemperature.Readings().Where(r => r.TemperatureC >= 0).ToList(), name);
         }
-        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or InvalidOperationException or IOException or System.ComponentModel.Win32Exception)
+        // Drivers and native libraries can fail in many ways; the setup line is never worth failing the benchmark over.
+        catch (Exception ex) when (ex is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
         {
             DebugLog.Info("GPU sensor read failed: " + ex.Message);
             return SensorsLine([], name);

@@ -19,7 +19,7 @@ public sealed record ThrottleInfo(int Pauses, TimeSpan Paused, int HottestC, int
             lines.Add($"Throttled by the GPU temperature limit: paused {Pauses} time{(Pauses == 1 ? "" : "s")}, " +
                 $"{(int)Math.Round(Paused.TotalSeconds)} s in total, " +
                 (HottestC >= 0 ? $"hottest {HottestC} C" : "hottest temperature not reported") +
-                "; the rate is lower than the GPU can reach");
+                "; the rate is measured while running, and the GPU may also clock down when hot");
         if (DutyPercent < 100) lines.Add($"GPU duty cycle {DutyPercent}%: the rate is limited by it");
         return lines;
     }
@@ -137,7 +137,7 @@ public static class MatchedSpeedProbe
         }
         finally
         {
-            try { Directory.Delete(directory, true); } catch (IOException) { }
+            try { Directory.Delete(directory, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
     }
 
@@ -227,7 +227,7 @@ public static class MatchedSpeedProbe
         }
         finally
         {
-            try { Directory.Delete(directory, true); } catch (IOException) { }
+            try { Directory.Delete(directory, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
     }
 

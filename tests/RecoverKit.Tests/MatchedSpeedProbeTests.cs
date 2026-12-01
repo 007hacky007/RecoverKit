@@ -175,10 +175,10 @@ public class MatchedSpeedProbeTests
     {
         var info = new ThrottleInfo(2, TimeSpan.FromSeconds(14), 86, 50);
         Assert.Equal([
-            "Throttled by the GPU temperature limit: paused 2 times, 14 s in total, hottest 86 C; the rate is lower than the GPU can reach",
+            "Throttled by the GPU temperature limit: paused 2 times, 14 s in total, hottest 86 C; the rate is measured while running, and the GPU may also clock down when hot",
             "GPU duty cycle 50%: the rate is limited by it",
         ], info.ReportLines());
-        Assert.Equal(["Throttled by the GPU temperature limit: paused 1 time, 3 s in total, hottest temperature not reported; the rate is lower than the GPU can reach"],
+        Assert.Equal(["Throttled by the GPU temperature limit: paused 1 time, 3 s in total, hottest temperature not reported; the rate is measured while running, and the GPU may also clock down when hot"],
             new ThrottleInfo(1, TimeSpan.FromSeconds(2.6), -1, 100).ReportLines());
     }
 
