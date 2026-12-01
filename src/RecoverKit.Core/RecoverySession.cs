@@ -58,6 +58,13 @@ public sealed class SessionState
     public List<int> StepOrigins { get; set; } = new();
     /// <summary>Indices into <see cref="Steps"/> that the engine itself ran to the end without a find.</summary>
     public List<int> ConfirmedParts { get; set; } = new();
+    /// <summary>
+    /// Parallel to <see cref="UserSteps"/>: <see cref="History.StepFingerprint.Stamp"/> of each step's files when it
+    /// first started, null before that. Empty in older sessions, which never confirm.
+    /// </summary>
+    public List<string?> UserStepStamps { get; set; } = new();
+    /// <summary>A mode of the current step ended in a way that rules out an engine-confirmed end (kept across resume).</summary>
+    public bool StepMissed { get; set; }
     public DateTime SavedUtc { get; set; }
 
     /// <summary>
@@ -138,12 +145,31 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
         FilePath = filePath, Key = key, Modes = modes, Steps = steps.ToList(), DictionaryPlanPending = planPending,
         UserSteps = steps.Select(s => s.Clone()).ToList(),
         StepOrigins = Enumerable.Range(0, steps.Count).ToList(),
+        UserStepStamps = steps.Select(_ => (string?)null).ToList(),
     };
 
-    /// <summary>Called when the engine ran part <paramref name="si"/> of the state's steps to its end without a find.</summary>
+    /// <summary>Stamps the files of the user step that part <paramref name="si"/> comes from, the first time any part of it starts.</summary>
+    private void StampUserStep(SessionState state, int si)
+    {
+        if (state.StepOrigins.Count != state.Steps.Count || state.UserStepStamps.Count != state.UserSteps.Count) return;
+        int origin = state.StepOrigins[si];
+        if (origin >= 0 && origin < state.UserSteps.Count && state.UserStepStamps[origin] is null)
+            state.UserStepStamps[origin] = History.StepFingerprint.Stamp(state.UserSteps[origin], PlannerContext);
+    }
+
+    /// <summary>
+    /// Called when the engine ran part <paramref name="si"/> of the state's steps to its end without a find. The part
+    /// only counts when the user step's files are still the ones stamped when it started.
+    /// </summary>
     private void ConfirmEngineEnd(SessionState state, int si)
     {
-        if (state.ConfirmPart(si, out int user)) StepExhausted?.Invoke(user, state.UserSteps[user]);
+        int origin = state.StepOrigins.Count == state.Steps.Count ? state.StepOrigins[si] : -1;
+        string? started = origin >= 0 && origin < state.UserStepStamps.Count && origin < state.UserSteps.Count ? state.UserStepStamps[origin] : null;
+        if (started is null || started != History.StepFingerprint.Stamp(state.UserSteps[origin], PlannerContext))
+        {
+            if (started is not null) DebugLog.Warn($"Step {si + 1}: its dictionary or rules file changed since the step started; it is not recorded as exhausted.");
+        }
+        else if (state.ConfirmPart(si, out int user)) StepExhausted?.Invoke(user, state.UserSteps[user]);
         state.Save(settings);
     }
 
@@ -437,11 +463,12 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
 
             int startMode = si == state.StepIndex ? state.ModeIndex : 0;
             // Engine-confirmed end: every needed mode ended exhausted, no hit. Earlier modes of a resumed step
-            // already ended exhausted (the step only moves to the next mode after the default branch below), but
-            // with several hashes a partial hit there is not saved, so such a resume never counts.
-            // Multi-network WPA steps test only the networks not yet cracked, so they never count either.
+            // already ended exhausted (the step only moves to the next mode after the default branch below); any
+            // reason they did not count is kept in the saved StepMissed. Multi-network WPA steps test only the
+            // networks not yet cracked, so they never count.
+            if (startMode == 0) state.StepMissed = false;
             bool engineEnded = startMode > 0;
-            bool engineMissed = retainNetworks || startMode > 0 && target.HashLines.Trim().Contains('\n');
+            if (retainNetworks) state.StepMissed = true;
             for (int mi = startMode; mi < state.Modes.Count; mi++)
             {
                 if (spec.DictionaryKernel is { RuleExpanded: true, Modes: { } rescueModes } && !rescueModes.Contains(state.Modes[mi])) continue;
@@ -509,7 +536,7 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
                         stepsNeedingCpu++;
                         Log?.Invoke(LogKind.Warning, $"Step {si + 1}/{state.Steps.Count} skipped: {cpuOnlyReason}");
                         StepSkipped?.Invoke(si, attack.Description, cpuOnlyReason);
-                        engineMissed = true;
+                        state.StepMissed = true;
                         break;
                     }
                     if (why is not null && mi == startMode) Log?.Invoke(LogKind.Warning, why);
@@ -554,6 +581,7 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
                 string session = restore ? resume!.HashcatSession : $"rk_{key}_{si}_{mi}";
                 if (resume is null) File.Delete(HashcatRunner.ZipFilterStateFile(settings.SessionsDir, session));
 
+                StampUserStep(state, si);
                 StepStarted?.Invoke(si, state.Steps.Count, attack.Description + (state.Modes.Count > 1 ? $" [mode {mode}]" : ""), attack.Keyspace);
                 Log?.Invoke(LogKind.Step, $"Step {si + 1}/{state.Steps.Count}: {attack.Description}" +
                                           (state.Modes.Count > 1 ? $" (hashcat mode {mode})" : "") +
@@ -673,7 +701,7 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
                         // Extra hashcat arguments (--limit, -j, ...) can change what is tested; they are not in the fingerprint.
                         if (result.Outcome == RunOutcome.Exhausted && result.Passwords.Count == 0 && result.RawPasswords.Count == 0
                             && string.IsNullOrWhiteSpace(runSettings.ExtraArguments) && string.IsNullOrWhiteSpace(settings.ExtraArguments)) engineEnded = true;
-                        else engineMissed = true;
+                        else state.StepMissed = true;
                         Log?.Invoke(LogKind.Info, retainNetworks && result.Passwords.Count > 0
                             ? $"Step {si + 1} finished; continuing with the remaining networks."
                             : $"Step {si + 1} finished, password not found ({result.LastStatus?.ProgressDone ?? 0:N0} candidates tested).");
@@ -689,7 +717,7 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
                         break;
                 }
             }
-            if (engineEnded && !engineMissed) ConfirmEngineEnd(state, si);
+            if (engineEnded && !state.StepMissed) ConfirmEngineEnd(state, si);
         }
         deleteSession = true;
         if (stepsRun == 0 && stepsNeedingCpu > 0 && stayKeysHex is null)

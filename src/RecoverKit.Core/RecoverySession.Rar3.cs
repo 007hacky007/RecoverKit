@@ -96,6 +96,7 @@ public sealed partial class RecoverySession
                 state.StepIndex = i;
                 state.HashcatSession = session;
                 state.Restorable = true;
+                StampUserStep(state, i);
                 state.Save(settings);
                 if (ct.IsCancellationRequested) return Finish(state.Rar3PossiblePasswords.Count >= possibleLimit ? SessionOutcome.Error : SessionOutcome.Stopped,
                         state.Rar3PossiblePasswords.Count >= possibleLimit ? limitMessage : null);

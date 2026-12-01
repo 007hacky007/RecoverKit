@@ -2,6 +2,7 @@ using RecoverKit.Core;
 using RecoverKit.Core.Attacks;
 using RecoverKit.Core.Formats;
 using RecoverKit.Core.Hashcat;
+using RecoverKit.Core.History;
 using RecoverKit.Core.Native;
 using Xunit;
 
@@ -120,8 +121,7 @@ public sealed class StepExhaustionTests : IDisposable
 
     // ---- hashcat/native path (a large ZIP entry that only the built-in CPU engine checks)
 
-    private async Task<(SessionResult Result, List<(int Index, AttackSpec Spec)> Exhausted)> RunZip(AttackSpec[] steps, bool native = true,
-        CancellationToken ct = default, Action<RecoverySession>? configure = null)
+    private (RecoverySession Session, HashTarget Target, string Archive, Settings Settings, List<(int Index, AttackSpec Spec)> Exhausted) ZipSession(bool native = true)
     {
         var data = new byte[330_000];
         new Random(74).NextBytes(data);
@@ -136,9 +136,77 @@ public sealed class StepExhaustionTests : IDisposable
         };
         var exhausted = new List<(int, AttackSpec)>();
         session.StepExhausted += (i, spec) => exhausted.Add((i, spec));
+        return (session, detection.Target!, archive, settings, exhausted);
+    }
+
+    private async Task<(SessionResult Result, List<(int Index, AttackSpec Spec)> Exhausted)> RunZip(AttackSpec[] steps, bool native = true,
+        CancellationToken ct = default, Action<RecoverySession>? configure = null)
+    {
+        var (session, target, archive, _, exhausted) = ZipSession(native);
         configure?.Invoke(session);
-        var result = await session.RunAsync(detection.Target!, archive, steps, null, ct);
+        var result = await session.RunAsync(target, archive, steps, null, ct);
         return (result, exhausted);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DictionaryChangedBetweenStopAndResumeIsNotConfirmed(bool change)
+    {
+        string dict = Path.Combine(_dir, "words.txt");
+        File.WriteAllText(dict, "wrong\nanother\n");
+        var spec = new AttackSpec { Kind = AttackKind.Dictionary, Dictionaries = [dict, null, null, null] };
+        var (session, target, archive, settings, exhausted) = ZipSession();
+        using var stop = new CancellationTokenSource();
+        session.StepStarted += (_, _, _, _) => stop.Cancel();
+        Assert.Equal(SessionOutcome.Stopped, (await session.RunAsync(target, archive, [spec], null, stop.Token)).Outcome);
+        var saved = SessionState.Load(settings, target)!;
+        Assert.NotNull(Assert.Single(saved.UserStepStamps));
+        if (change) File.AppendAllText(dict, "added\n");
+        var resumed = new RecoverySession(FakeTool(), settings) { Devices = session.Devices };
+        var events = new List<int>();
+        resumed.StepExhausted += (i, _) => events.Add(i);
+        Assert.Equal(SessionOutcome.NotFound, (await resumed.RunAsync(target, archive, [spec], saved, default)).Outcome);
+        Assert.Empty(exhausted);
+        Assert.Equal(change ? [] : [0], events);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ResumePastTheFirstModeKeepsAnEarlierMiss(bool missed)
+    {
+        var (session, target, archive, settings, exhausted) = ZipSession();
+        var spec = new AttackSpec { Kind = AttackKind.Mask, HashcatMask = "zz?d" };
+        var state = new SessionState
+        {
+            FilePath = archive, Key = SessionState.KeyFor(target), Modes = [target.Modes[0], target.Modes[0]],
+            Steps = [spec], UserSteps = [spec.Clone()], StepOrigins = [0],
+            UserStepStamps = [StepFingerprint.Stamp(spec, session.PlannerContext)],
+            StepIndex = 0, ModeIndex = 1, StepMissed = missed,
+        };
+        var result = await session.RunAsync(target, archive, [spec], state, default);
+        Assert.Equal(SessionOutcome.NotFound, result.Outcome);
+        Assert.Equal(missed ? [] : [0], exhausted.Select(e => e.Index));
+    }
+
+    [Fact]
+    public void StepMissedSurvivesSaveAndLoad()
+    {
+        var settings = new Settings { SessionsDir = _dir };
+        var state = State(0);
+        state.StepMissed = true;
+        state.Save(settings);
+        Assert.True(SessionState.Load(settings, Target)!.StepMissed);
+    }
+
+    [Fact]
+    public void StampCoversFilesAndIsNullForAnUnreadableRulesFile()
+    {
+        var spec = new AttackSpec { Kind = AttackKind.Mask, HashcatMask = "zz?d" };
+        Assert.Equal(string.Join('\n', ["", "", "", ""]), StepFingerprint.Stamp(spec, new()));
+        Assert.Null(StepFingerprint.Stamp(new AttackSpec { Kind = AttackKind.Dictionary, Rules = RulesPreset.CustomFile,
+            RulesFile = Path.Combine(_dir, "missing.rule"), Dictionaries = ["a", null, null, null] }, new()));
     }
 
     [Fact]

@@ -49,6 +49,7 @@ public sealed partial class RecoverySession
                 string session = $"rk_{key}_{si}_cpu";
                 bool restore = resume is { Restorable: true } && si == resume.StepIndex;
                 state.StepIndex = si; state.HashcatSession = session; state.Restorable = true;
+                StampUserStep(state, si);
                 state.Save(settings);
                 StepStarted?.Invoke(si, state.Steps.Count, attack.Description, attack.Keyspace);
                 Log?.Invoke(LogKind.Step, $"Step {si + 1}/{state.Steps.Count}: {attack.Description}" + (restore ? " - resuming" : ""));

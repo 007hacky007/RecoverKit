@@ -34,6 +34,37 @@ public static class StepFingerprint
         }
     }
 
+    /// <summary>
+    /// A cheap stamp of the files a step reads (resolved path, size, last write time; no hashing), taken when the step
+    /// starts and compared when it ends, so a file changed in between (also across stop and resume) is noticed.
+    /// Null when a file cannot be resolved or read.
+    /// </summary>
+    public static string? Stamp(AttackSpec s, PlannerContext context)
+    {
+        try
+        {
+            var parts = new List<string>();
+            void Add(string path)
+            {
+                var info = new FileInfo(path);
+                parts.Add(info.Exists ? $"{info.FullName}|{info.Length}|{info.LastWriteTimeUtc.Ticks}" : $"{info.FullName}|missing");
+            }
+            foreach (var d in s.Dictionaries)
+            {
+                if (string.IsNullOrWhiteSpace(d)) { parts.Add(""); continue; }
+                if (AttackPlanner.ResolveDictionary(d, context) is not { } path) return null;
+                Add(path);
+            }
+            if (s.Rules is RulesPreset.CustomFile or RulesPreset.Simple or RulesPreset.Advanced or RulesPreset.Complex)
+                Add(AttackPlanner.ResolveRules(s, context));
+            return string.Join('\n', parts);
+        }
+        catch (Exception e) when (e is AttackPlanException or ArgumentException or IOException or NotSupportedException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     private static string Compute(AttackSpec s, PlannerContext context, Func<string, string?> fileHash)
     {
         if (!Eligible(s)) return "";
