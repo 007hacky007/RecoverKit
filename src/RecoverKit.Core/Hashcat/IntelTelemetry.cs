@@ -39,7 +39,13 @@ public sealed class IntelGpuSource : IGpuTelemetrySource, IDisposable
     private readonly IIntelApi _api;
     private readonly TimeSpan _timeout;
     private readonly object _lock = new();
-    private readonly Dictionary<(int, string), (double Joules, DateTime At)> _energy = [];
+    /// <summary>Energy baseline per device and the power last computed from it (-1 when none yet).</summary>
+    private readonly Dictionary<(int, string), (double Joules, DateTime At, double Power)> _energy = [];
+    /// <summary>
+    /// Shortest interval the power is computed over. Several callers read the source, often milliseconds apart; a
+    /// short delta of a coarse energy counter is noise, so in between the last computed power is returned.
+    /// </summary>
+    internal static readonly TimeSpan MinPowerInterval = TimeSpan.FromSeconds(1);
     private readonly HashSet<string> _noted = [];
     private Task<IReadOnlyList<IntelDeviceSample>?>? _pending;
     private int _timeouts;
@@ -129,12 +135,16 @@ public sealed class IntelGpuSource : IGpuTelemetrySource, IDisposable
             if (s.EnergyJoules is double e && double.IsFinite(e))
             {
                 var key = (i, s.Name);
-                if (_energy.TryGetValue(key, out var prev))
+                var dt = _energy.TryGetValue(key, out var prev) ? s.At - prev.At : TimeSpan.Zero;
+                if (!_energy.ContainsKey(key) || dt < TimeSpan.Zero || e < prev.Joules)
+                    _energy[key] = (e, s.At, -1.0);   // first sample, clock or counter went back: a new baseline
+                else if (dt < MinPowerInterval)
+                    power = prev.Power;               // too soon: keep the baseline and the last power
+                else
                 {
-                    double dt = (s.At - prev.At).TotalSeconds;
-                    if (dt > 0 && e >= prev.Joules) power = (e - prev.Joules) / dt;
+                    power = (e - prev.Joules) / dt.TotalSeconds;
+                    _energy[key] = (e, s.At, power);
                 }
-                _energy[key] = (e, s.At);
             }
             list.Add(new GpuReading(s.Name, Plausible(s.TemperatureC), power, s.FanRpm is int f and >= 0 ? f : -1));
         }

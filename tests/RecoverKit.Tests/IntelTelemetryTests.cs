@@ -70,6 +70,23 @@ public class IntelTelemetryTests
     }
 
     [Fact]
+    public void PowerIsComputedOverAtLeastOneSecond()
+    {
+        // Readers a few milliseconds apart must not turn counter noise into a power reading or move the baseline.
+        var src = Source(new FakeIntelApi(true,
+            [Dev("arc", 50, 100, 0)],
+            [Dev("arc", 50, 100.5, 0.01)],   // 50 W over 10 ms: too short, no power yet
+            [Dev("arc", 50, 140, 2)],        // 20 W over 2 s from the first baseline
+            [Dev("arc", 50, 140.9, 2.02)],   // 45 W over 20 ms: the last power is kept
+            [Dev("arc", 50, 170, 3)]));      // 30 W over 1 s from the 2 s baseline
+        Assert.Equal(-1.0, Assert.Single(src.Read()).PowerWatts);
+        Assert.Equal(-1.0, Assert.Single(src.Read()).PowerWatts);
+        Assert.Equal(20.0, Assert.Single(src.Read()).PowerWatts, 6);
+        Assert.Equal(20.0, Assert.Single(src.Read()).PowerWatts, 6);
+        Assert.Equal(30.0, Assert.Single(src.Read()).PowerWatts, 6);
+    }
+
+    [Fact]
     public void HottestDeviceWins()
     {
         var src = Source(new FakeIntelApi(true, [Dev("Intel(R) UHD Graphics", 48), Dev("Intel(R) Arc(TM) A380 Graphics", 71)]));
