@@ -107,6 +107,58 @@ public sealed class StepExhaustionTests : IDisposable
     }
 
     [Fact]
+    public void SplitStepKeepsItsOriginAndIsConfirmedOnlyAfterAllParts()
+    {
+        // PrepareSessionAsync splits a dictionary step only with a real hashcat (mode info, kernel rates), so the
+        // origin tracking it uses is driven here the way its loop drives it: after each input step, with the step count.
+        string dict = Path.Combine(_dir, "words.txt");
+        File.WriteAllText(dict, "a\n");
+        var maskA = new AttackSpec { Kind = AttackKind.Mask, HashcatMask = "a?d" };
+        var dictionary = new AttackSpec { Kind = AttackKind.Dictionary, Dictionaries = [dict, null, null, null] };
+        var maskB = new AttackSpec { Kind = AttackKind.Mask, HashcatMask = "b?d" };
+        var pass1 = dictionary.Clone();
+        pass1.DictionaryKernel = new DictionaryKernelPass { Pass = 1 };
+        var pass2 = dictionary.Clone();
+        pass2.DictionaryKernel = new DictionaryKernelPass { Pass = 2 };
+        var rescued = dictionary.Clone();
+        rescued.DictionaryKernel = new DictionaryKernelPass { RuleExpanded = true };
+
+        var steps = new List<AttackSpec>();
+        var tracker = new StepOriginTracker([0, 1, 2], 3);
+        steps.Add(maskA);
+        tracker.After(0, steps.Count);
+        steps.AddRange([pass1, pass2, rescued]);
+        tracker.After(1, steps.Count);
+        steps.Add(maskB);
+        tracker.After(2, steps.Count);
+
+        var state = new SessionState
+        {
+            Key = SessionState.KeyFor(Target), Steps = steps, StepOrigins = tracker.Result,
+            UserSteps = [maskA, dictionary, maskB],
+        };
+        Assert.Equal([0, 1, 1, 1, 2], state.StepOrigins);
+
+        Assert.False(state.ConfirmPart(2, out _));   // Pass 2 alone
+        Assert.True(state.ConfirmPart(0, out int user));
+        Assert.Equal(0, user);
+        Assert.False(state.ConfirmPart(1, out _));   // Pass 1: the rescued extra is still open
+        Assert.True(state.ConfirmPart(4, out user));
+        Assert.Equal(2, user);
+        Assert.True(state.ConfirmPart(3, out user)); // the last part of the dictionary step
+        Assert.Equal(1, user);
+    }
+
+    [Fact]
+    public void OriginTrackerDropsOriginsThatDoNotMatchTheSteps()
+    {
+        var tracker = new StepOriginTracker([0], 2);
+        tracker.After(0, 3);
+        tracker.After(1, 4);
+        Assert.Empty(tracker.Result);
+    }
+
+    [Fact]
     public async Task PlannerDropsOriginsThatDoNotMatchTheSteps()
     {
         var settings = new Settings { SessionsDir = _dir, OptimizedKernels = false };

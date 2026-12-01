@@ -30,6 +30,24 @@ public sealed class DictionaryKernelPass
     public int Minimum { get; set; }
 }
 
+/// <summary>
+/// The user step each prepared step comes from, while <see cref="DictionaryKernelPlanner"/> splits input steps into
+/// passes and rescued extras. Empty when the input origins do not match the input steps (an old session).
+/// </summary>
+internal sealed class StepOriginTracker(IReadOnlyList<int> inputOrigins, int inputCount)
+{
+    private readonly bool _keep = inputOrigins.Count == inputCount;
+    private readonly List<int> _origins = [];
+
+    /// <summary>Every step added since the last call, up to <paramref name="stepCount"/>, comes from input step <paramref name="inputIndex"/>.</summary>
+    public void After(int inputIndex, int stepCount)
+    {
+        while (_keep && _origins.Count < stepCount) _origins.Add(inputOrigins[inputIndex]);
+    }
+
+    public List<int> Result => _keep ? _origins : [];
+}
+
 internal static class DictionaryKernelPlanner
 {
     public static async Task PrepareSessionAsync(SessionState state, HashTarget target, HashcatTool tool, Settings settings,
@@ -51,10 +69,8 @@ internal static class DictionaryKernelPlanner
             }
             // Every step added while planning input step i (the step, its passes, its rescued extras) comes from
             // the same user step. The iterator section runs after each pass, including after "continue".
-            bool keepOrigins = state.StepOrigins.Count == state.Steps.Count;
-            var origins = new List<int>();
-            void Origins(int i) { while (keepOrigins && origins.Count < steps.Count) origins.Add(state.StepOrigins[i]); }
-            for (int i = 0; i < state.Steps.Count; Origins(i), i++)
+            var origins = new StepOriginTracker(state.StepOrigins, state.Steps.Count);
+            for (int i = 0; i < state.Steps.Count; origins.After(i, steps.Count), i++)
             {
                 ct.ThrowIfCancellationRequested();
                 var spec = state.Steps[i];
@@ -119,7 +135,7 @@ internal static class DictionaryKernelPlanner
                 AddRescued();
             }
             state.Steps = steps;
-            state.StepOrigins = keepOrigins ? origins : [];
+            state.StepOrigins = origins.Result;
             state.DictionaryPlanPending = false;
             state.Save(settings);
         }
