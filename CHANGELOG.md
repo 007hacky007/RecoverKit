@@ -5,6 +5,24 @@ All notable changes to RecoverKit. Downloads are on the
 
 ## [Unreleased]
 
+### Added
+- Folder mode: a "Skip file" button moves to the next file and keeps the file's progress. The folder
+  setup has "Give up on a file after [h] hours [m] minutes" (off by default, remembered). Time spent
+  on a file carries over when a folder run is stopped and continued. Skipped files show the reason
+  and are not retried when the folder is continued.
+- Repeat check: attacks that already ran to the end on the same file are skipped with a log line,
+  and a file whose chosen attacks all failed before is not attacked ("already tried" in the folder
+  list). "Repeat attacks that already failed on this file" in the wizard and folder setup turns it
+  off. A notice lists earlier failed attacks that used other settings. Needs attack history.
+- Intel Arc on Windows: GPU temperature (plus power and fan when readable) through Intel's Graphics
+  Control Library or Level Zero from the Arc driver. It feeds the temperature limit, the live view,
+  Preferences and the benchmark report. With several GPUs the limit watches the hottest one.
+
+### Fixed
+- Benchmark rows showed "not measured" when the GPU temperature limit, duty cycle or power limit was
+  on. They are now measured with a short timed attack that respects those limits, and rows say when
+  the temperature limit paused the GPU or the duty cycle limited it.
+
 ## [1.10.0] - 2026-11-30
 
 **Windows 11 users:** if RecoverKit or hashcat does not start, check Smart App Control (Windows Security > App & browser control > Smart App Control settings). It blocks unsigned programs such as RecoverKit and hashcat without a "Run anyway" option, and turning antivirus protection off does not change that. RecoverKit and its installer now detect it and say so.

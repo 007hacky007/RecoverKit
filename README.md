@@ -121,11 +121,22 @@ More things it does:
   state. Pick one attack for all of them and RecoverKit runs the files one by one. Stop saves the
   queue, and opening the folder again offers to continue. A problem that would hit every file
   pauses the run instead of marking files failed.
+  In a folder run, **Skip file** moves on to the next file and keeps the file's progress, so opening
+  it later continues. "Give up on a file after [h] hours [m] minutes" in the folder setup does the
+  same automatically (off by default). Time already spent on a file carries over when you stop and
+  continue the folder. Skipped files show the reason and are not retried when you continue.
 - **Passwords found earlier go first.** Every new attack first tries the passwords RecoverKit has
   already found (not when "Don't use password cache" is on).
 - **Attack history.** Tools > History... lists every run with its steps, speed and result, and the
   password when found. Search it, copy, show the file or delete runs. Turn it off or clear it in
   Preferences > Other. Opening a file you tried before shows a "Tried before" link.
+- **No repeated work.** An attack that already ran to the end on the same file (same dictionary and
+  rules, same mask, characters and lengths) is skipped, with a line in the log. If every chosen
+  attack already failed, the file is not attacked (the folder list says "already tried"). Tick
+  "Repeat attacks that already failed on this file" in the wizard or folder setup to run them
+  anyway. A "Tried before with other attacks" notice lists earlier failed attacks that used other
+  settings. This needs attack history to be on. Stopped attacks never count, and an edited
+  dictionary counts as a new attack.
 - **Smart word lists.** Built-in English word lists, your own lists, and variations such as
   `Password1`, `PASSWORD` or `drowssap`. A rules editor shows a preview of the variations.
 - **Wordlist library.** Browse about 1,700 password lists from weakpass.com, compare their size,
@@ -254,6 +265,10 @@ quickest guesses.
 - **GPU temperature and load:** Preferences > GPU can pause the attack while the GPU is too hot (it resumes once the GPU has
   cooled by the amount you choose) and can let the GPU work only part of the time to cut heat and
   noise. Both are off by default. Paused attacks continue exactly where they stopped.
+- **Intel Arc sensors (Windows):** with the Arc driver installed, RecoverKit reads the GPU
+  temperature (and power and fan speed when available). It feeds the temperature limit, the live
+  view, Preferences and the benchmark report ("GPU sensors" line). With several GPUs, for example
+  NVIDIA plus Arc, the limit watches the hottest one.
 - **NVIDIA power limit:** with an NVIDIA GPU on Windows or Linux you can also set a real power limit in watts. Only an
   administrator may change it, so at the start of each attack RecoverKit explains this and then the
   system asks for permission. A small helper changes only the power limit and puts the previous
