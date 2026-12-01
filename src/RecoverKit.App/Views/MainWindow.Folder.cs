@@ -266,6 +266,24 @@ public sealed partial class MainWindow
                 }
                 var saved = SessionState.Load(_settings, target);
                 bool resume = saved is not null && FolderPlan.SameSteps(saved.Steps, steps);
+                if (!resume && await CheckRepeatsAsync(target, steps, queue.RepeatFailed) is { } plan)
+                {
+                    if (_folderStop || _closeConfirmed) { stopped = true; break; }
+                    if (plan.AllSkipped)
+                    {
+                        Log(LogKind.Warning, HistoryText.AllTriedLine);
+                        item.State = FolderItemState.AlreadyTried;
+                        item.Message = "Every attack already failed on this file";
+                        queue.Position = queue.Items.IndexOf(item) + 1;
+                        previousError = null;
+                        SaveFolderQueue(queue);
+                        UpdateFolderStrip();
+                        continue;
+                    }
+                    steps = plan.Kept.ToList();
+                    // An interrupted attack of the file that ran without the skipped steps continues.
+                    resume = saved is not null && FolderPlan.SameSteps(saved.Steps, steps);
+                }
                 if (saved is not null && !resume) Log(LogKind.Info, "An interrupted attack of this file used other steps; starting the folder's steps.");
                 SessionResult result;
                 try { result = await RunAsync(resume ? saved!.Steps : steps, resume ? saved : null, FolderBadge(queue, target, scenarios), unattended: true); }
@@ -385,6 +403,7 @@ public sealed partial class MainWindow
                     }
                     break;
                 case FolderItemState.NotFound: Line(name + "not found", Palette.DimBrush); break;
+                case FolderItemState.AlreadyTried: Line(name + "already tried", Palette.DimBrush); break;
                 case FolderItemState.Unlocked:
                     Line(name + (item.Message is { Length: > 0 } copy ? "unlocked, decrypted copy: " + copy : "key recovered"), Palette.DimBrush);
                     break;

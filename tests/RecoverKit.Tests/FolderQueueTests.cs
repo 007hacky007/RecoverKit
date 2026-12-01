@@ -330,4 +330,27 @@ public sealed class FolderQueueTests : IDisposable
         Assert.Equal("other", loaded.PausedError);
         Assert.Equal(FolderItemState.Pending, last.State);
     }
+    [Fact]
+    public void AlreadyTriedCountsAsNotFoundAndIsNotPending()
+    {
+        var q = Queue(FolderItemState.AlreadyTried, FolderItemState.Pending);
+        var counts = q.Counts();
+        Assert.Equal(1, counts.NotFound);
+        Assert.Equal(1, counts.Left);
+        Assert.Equal(0, counts.Skipped);
+        Assert.Equal("f1.zip", q.Next()!.Path);
+    }
+
+    [Fact]
+    public void RepeatFailedRoundTrips()
+    {
+        var q = Queue(FolderItemState.Pending, FolderItemState.AlreadyTried);
+        Assert.False(q.RepeatFailed);
+        q.RepeatFailed = true;
+        var path = Path.Combine(_dir, "folder-queue.json");
+        q.Save(path);
+        var loaded = FolderQueue.Load(path)!;
+        Assert.True(loaded.RepeatFailed);
+        Assert.Equal(FolderItemState.AlreadyTried, loaded.Items[1].State);
+    }
 }

@@ -6,7 +6,8 @@ using RecoverKit.Core.Hashcat;
 
 namespace RecoverKit.Core.Folder;
 
-public enum FolderItemState { Pending, Found, NotFound, Unlocked, Error, NotProtected, Unreadable }
+/// <summary>AlreadyTried: every chosen attack already ran to the end on the file without a find, so it was not attacked again.</summary>
+public enum FolderItemState { Pending, Found, NotFound, Unlocked, Error, NotProtected, Unreadable, AlreadyTried }
 
 /// <summary>Whether a folder run pauses at the file just attacked, and why.</summary>
 public enum FolderPause { None, Environment, RepeatedError }
@@ -38,6 +39,8 @@ public sealed class FolderQueue
     /// ends with this error again fails on its own instead of pausing the run once more.
     /// </summary>
     public string? PausedError { get; set; }
+    /// <summary>Run attacks that already ran to the end on a file without a find again, instead of skipping them.</summary>
+    public bool RepeatFailed { get; set; }
 
     public static string DefaultPath => System.IO.Path.Combine(Settings.AppDataDir, "folder-queue.json");
 
@@ -242,11 +245,14 @@ public sealed class FolderQueue
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException) { return null; }
     }
 
-    /// <summary>Skipped counts files that were not attacked (not protected or unreadable); Left counts pending files.</summary>
+    /// <summary>
+    /// NotFound includes already tried files; Skipped counts files that were not attacked (not protected or unreadable);
+    /// Left counts pending files.
+    /// </summary>
     public (int Found, int NotFound, int Unlocked, int Errors, int Skipped, int Left) Counts()
     {
         int Count(params FolderItemState[] states) => Items.Count(i => states.Contains(i.State));
-        return (Count(FolderItemState.Found), Count(FolderItemState.NotFound), Count(FolderItemState.Unlocked),
+        return (Count(FolderItemState.Found), Count(FolderItemState.NotFound, FolderItemState.AlreadyTried), Count(FolderItemState.Unlocked),
             Count(FolderItemState.Error), Count(FolderItemState.NotProtected, FolderItemState.Unreadable), Count(FolderItemState.Pending));
     }
 }

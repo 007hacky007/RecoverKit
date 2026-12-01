@@ -1159,7 +1159,7 @@ public sealed partial class MainWindow : Window
         var w = new WizardWindow(_current.Target, _current.FilePath, scenarios, _settings, new PlannerContext
         {
             DataPath = _settings.DataPath, HashcatDir = _hashcat?.Directory, DefaultDictionary = _settings.DefaultDictionary,
-        }, _hashcat, devices: _devices);
+        }, _hashcat, devices: _devices) { OfferRepeat = true };
         _busyDialog = true;
         bool ok;
         try { ok = await w.ShowDialog<bool>(this) && w.Steps.Count > 0; }
@@ -1169,8 +1169,40 @@ public sealed partial class MainWindow : Window
         {
             var steps = w.Steps.ToList();
             if (KnownPasswords.Step(_settings) is { } known) steps.Insert(0, known);
-            await RunAsync(steps, null, w.ScenarioName is { } sn ? "Scenario: " + sn : null);
+            var target = _current.Target;
+            RepeatPlan? plan;
+            _busyDialog = true;   // nothing else may start while earlier attacks are checked
+            try { plan = await CheckRepeatsAsync(target, steps, w.RepeatFailed); }
+            finally { _busyDialog = false; }
+            if (_closeConfirmed || _current?.Target != target) return;
+            if (plan is { AllSkipped: true })
+            {
+                Log(LogKind.Warning, HistoryText.AllTriedLine);
+                return;
+            }
+            await RunAsync(plan?.Kept ?? steps, null, w.ScenarioName is { } sn ? "Scenario: " + sn : null);
         }
+    }
+
+    /// <summary>
+    /// The repeat check of a new run: drops the steps that already ran to the end on the file without a find, logging
+    /// each one and the file's other failed attacks. Null when it does not apply (history off or repeating asked for).
+    /// </summary>
+    private async Task<RepeatPlan?> CheckRepeatsAsync(HashTarget target, IReadOnlyList<AttackSpec> steps, bool repeatFailed)
+    {
+        if (!_settings.KeepHistory || repeatFailed) return null;
+        string key = SessionState.KeyFor(target);
+        // The same context the run records its steps with, so the fingerprints agree.
+        var context = new RecoverySession(_hashcat, _settings) { Devices = _devices }.PlannerContext;
+        // Fingerprints hash dictionary contents (cached after the first time), so this can take a while.
+        var work = Task.Run(() => RepeatCheck.Apply(steps, key, _history, context, repeatFailed: false));
+        if (await Task.WhenAny(work, Task.Delay(TimeSpan.FromSeconds(1))) != work) Log(LogKind.Info, "Checking earlier attacks...");
+        var plan = await work;
+        foreach (var (step, earlier) in plan.Skipped) Log(LogKind.Info, HistoryText.SkippedLine(step, earlier));
+        if (HistoryText.OtherAttacksLine(plan.OtherFailures) is { Length: > 0 } others) Log(LogKind.Info, others);
+        if (plan.Skipped.Count > 0)
+            DebugLog.Info($"Repeat check: {plan.Skipped.Count} of {steps.Count} step(s) already failed on this file and are skipped");
+        return plan;
     }
 
     private List<Scenario> LoadScenarios()

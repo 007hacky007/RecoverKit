@@ -33,6 +33,7 @@ internal sealed class FolderWindow : Window
     private readonly Button _chooseButton;
     private readonly TextBlock _customText = L.Text("", dim: true, wrap: true);
     private readonly TextBlock _warning = L.Text("", wrap: true);
+    private readonly CheckBox _repeat = new() { Content = "Repeat attacks that already failed on this file", IsChecked = false, IsVisible = false };
     private readonly Button? _start;
     private readonly CancellationTokenSource _scanCts = new();
     private FolderQueue? _queue;
@@ -64,6 +65,9 @@ internal sealed class FolderWindow : Window
                 : "Found passwords are kept only in the folder results while RecoverKit is open.";
             _warning.IsVisible = true;
         }
+
+        // Without the history no attack is known to have failed, so there is nothing to repeat.
+        _repeat.IsVisible = settings.KeepHistory;
 
         _start!.IsEnabled = false;
         if (scanned is not null) Fill(scanned);
@@ -133,7 +137,7 @@ internal sealed class FolderWindow : Window
         {
             var label = L.Text("Attack:", bold: true);
             var choiceRow = L.Row(label, _choice, _chooseButton);
-            body.Put(L.Column(6, choiceRow, _customText, _warning), 5, 0);
+            body.Put(L.Column(6, choiceRow, _customText, _repeat, _warning), 5, 0);
         }
         body.RowDefinitions[3].MinHeight = 160;
 
@@ -243,6 +247,7 @@ internal sealed class FolderWindow : Window
         FolderItemState.Pending => current ? "attacking now" : "will attack",
         FolderItemState.Found => password is null ? "found" : password.Length == 0 ? "(empty password)" : password,
         FolderItemState.NotFound => "not found",
+        FolderItemState.AlreadyTried => "already tried",
         FolderItemState.Unlocked => "unlocked (decrypted copy)",
         FolderItemState.Error => "error: " + item.Message,
         FolderItemState.NotProtected => "not protected",
@@ -252,7 +257,7 @@ internal sealed class FolderWindow : Window
     private static IBrush StateBrush(FolderItemState state) => state switch
     {
         FolderItemState.Found or FolderItemState.Unlocked => Palette.SuccessBrush,
-        FolderItemState.NotFound or FolderItemState.Error => Palette.ErrorBrush,
+        FolderItemState.NotFound or FolderItemState.AlreadyTried or FolderItemState.Error => Palette.ErrorBrush,
         FolderItemState.Pending => Palette.ForegroundBrush,
         _ => Palette.DimBrush,
     };
@@ -298,6 +303,7 @@ internal sealed class FolderWindow : Window
             _queue.Choice = _choice.SelectedItem as string ?? FolderPlan.Automatic;
             _queue.CustomSteps = null;
         }
+        _queue.RepeatFailed = _repeat.IsVisible && _repeat.IsChecked == true;
         Result = _queue;
         Close();
     }

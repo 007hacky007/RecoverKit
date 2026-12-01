@@ -36,6 +36,12 @@ public sealed class WizardWindow : Window
     /// <summary>RAR3 block validation choice (cosmetic; the hashcat 12500 kernel validates all blocks).</summary>
     public bool Rar3ValidateAllBlocks { get; private set; } = true;
 
+    /// <summary>Ticked: run attacks that already ran to the end on this file without a find again, instead of skipping them.</summary>
+    public bool RepeatFailed => _repeat.IsVisible && _repeat.IsChecked == true;
+
+    /// <summary>Shows the "Repeat attacks that already failed" box (a single-file run with the history kept).</summary>
+    public bool OfferRepeat { init => _repeat.IsVisible = value && Mode == WizardMode.Recover && _settings.KeepHistory; }
+
     // Remember the last configuration during the application's lifetime.
     private static AttackSpec _lastBrute = new() { Kind = AttackKind.BruteForce, Smalls = true, Digits = true, MinLength = 1, MaxLength = 6 };
     private static AttackSpec _lastMask = new() { Kind = AttackKind.Mask, HashcatMask = "?u?l?l?l?l?d?d", MinLength = 7, MaxLength = 7 };
@@ -53,6 +59,7 @@ public sealed class WizardWindow : Window
     private readonly Button _next = new() { Content = "Next", MinWidth = 90, HorizontalContentAlignment = HorizontalAlignment.Center, Classes = { "accent" } };
     private readonly Button _cancel = new() { Content = "Cancel", MinWidth = 90, IsCancel = true, HorizontalContentAlignment = HorizontalAlignment.Center };
     private readonly ContentControl _host = new();
+    private readonly CheckBox _repeat = new() { Content = "Repeat attacks that already failed on this file", IsChecked = false, IsVisible = false, Margin = new Thickness(28, 0, 28, 8) };
     private Action<WordlistDownload>? _wordlistChanged;
     private Func<Task>? _refreshWordlists;
     private readonly StackPanel _trail = new() { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(0, 0, 0, 8) };
@@ -107,8 +114,10 @@ public sealed class WizardWindow : Window
         var footer = L.Footer(buttons);
         var root = new DockPanel();
         DockPanel.SetDock(footer, Dock.Bottom);
+        DockPanel.SetDock(_repeat, Dock.Bottom);
         DockPanel.SetDock(header, Dock.Top);
         root.Children.Add(footer);
+        root.Children.Add(_repeat);
         root.Children.Add(header);
         _host.Margin = new Thickness(28, 4, 28, 12);
         root.Children.Add(new ScrollViewer { Content = _host, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled });
