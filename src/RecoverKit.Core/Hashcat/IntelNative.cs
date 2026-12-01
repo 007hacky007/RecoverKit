@@ -189,6 +189,7 @@ internal static unsafe class IntelNative
     public const uint ZeStructureTypeDeviceProperties = 0x3;    // ZE_STRUCTURE_TYPE_DEVICE_PROPERTIES
     public const uint ZesStructureTypeDeviceProperties = 0x1;   // ZES_STRUCTURE_TYPE_DEVICE_PROPERTIES
     public const uint ZesStructureTypeTempProperties = 0x14;    // ZES_STRUCTURE_TYPE_TEMP_PROPERTIES
+    public const uint ZesStructureTypePowerProperties = 0xd;    // ZES_STRUCTURE_TYPE_POWER_PROPERTIES
     public const uint ZesTempSensorsGlobal = 0;                 // ZES_TEMP_SENSORS_GLOBAL
     public const uint ZesTempSensorsGpu = 1;                    // ZES_TEMP_SENSORS_GPU
     public const int ZesFanSpeedUnitsRpm = 0;                   // ZES_FAN_SPEED_UNITS_RPM
@@ -252,6 +253,21 @@ internal static unsafe class IntelNative
         public byte isCriticalTempSupported;
         public byte isThreshold1Supported;
         public byte isThreshold2Supported;
+    }
+
+    /// <summary>zes_power_properties_t, 40 bytes.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ZesPowerProperties
+    {
+        public uint stype;
+        public IntPtr pNext;
+        public byte onSubdevice;                 // ze_bool_t
+        public uint subdeviceId;
+        public byte canControl;
+        public byte isEnergyThresholdSupported;
+        public int defaultLimit;
+        public int minLimit;
+        public int maxLimit;
     }
 
     /// <summary>zes_power_energy_counter_t, 16 bytes.</summary>

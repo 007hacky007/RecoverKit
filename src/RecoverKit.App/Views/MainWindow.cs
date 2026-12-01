@@ -151,6 +151,7 @@ public sealed partial class MainWindow : Window
             if (WindowStartupLocation == WindowStartupLocation.Manual && Screens.ScreenFromPoint(Position) is null)
                 Position = new PixelPoint(100, 100);   // the saved position is on a monitor that is gone
             _opened = true;
+            GpuTemperature.WarmUp();
             _ = AutoCheckForUpdatesAsync();
             await InitHashcatAsync();
 #if DEBUG

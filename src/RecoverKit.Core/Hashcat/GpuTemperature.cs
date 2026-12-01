@@ -28,6 +28,18 @@ public static class GpuTemperature
     /// <summary>Every external source of this computer combined, or null when there is none.</summary>
     public static IGpuTelemetrySource? External => _external.Value;
 
+    /// <summary>True once detection has finished (<see cref="External"/> then returns without waiting).</summary>
+    public static bool Detected => _external.IsValueCreated;
+
+    /// <summary>
+    /// Starts detection on a background thread, so the first real use (the guard, the session log)
+    /// does not wait for it: probing the Intel libraries can take seconds. Safe to call repeatedly.
+    /// </summary>
+    public static void WarmUp()
+    {
+        if (!_external.IsValueCreated) _ = Task.Run(() => _external.Value);
+    }
+
     /// <summary>The latest per-device readings of all external sources (nvidia-smi and Apple give temperature only).</summary>
     public static IReadOnlyList<GpuReading> Readings() => External?.Read() ?? [];
 

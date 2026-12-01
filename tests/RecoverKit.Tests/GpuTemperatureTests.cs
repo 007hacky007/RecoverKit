@@ -30,6 +30,14 @@ public class GpuTemperatureTests
     }
 
     [Fact]
+    public void WarmUpDetectsInTheBackground()
+    {
+        GpuTemperature.WarmUp();
+        GpuTemperature.WarmUp();
+        Assert.True(SpinWait.SpinUntil(() => GpuTemperature.Detected, TimeSpan.FromSeconds(30)));
+    }
+
+    [Fact]
     public void DetectOnThisMachineDoesNotThrow()
     {
         var ex = Record.Exception(() =>

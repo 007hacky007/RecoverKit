@@ -93,16 +93,17 @@ public sealed class IntelGpuSource : IGpuTelemetrySource, IDisposable
             if (!_pending.Wait(_timeout))
             {
                 _timeouts++;
-                GpuTemperature.Note($"{Name}: sample did not finish within {_timeout.TotalSeconds:0.#} s ({_timeouts} of {MaxTimeouts})");
+                GpuTemperature.Note($"{Name}: sample did not finish within {_timeout.TotalSeconds:0.#} s ({_timeouts} of {MaxTimeouts} in a row)");
                 if (_timeouts >= MaxTimeouts)
                 {
                     Disabled = true;
-                    GpuTemperature.Note($"{Name}: disabled for this session after {MaxTimeouts} timeouts");
+                    GpuTemperature.Note($"{Name}: disabled for this session after {MaxTimeouts} timeouts in a row");
                 }
                 return [];
             }
             var samples = _pending.Result;
             _pending = null;
+            _timeouts = 0;   // only timeouts in a row disable the source
             return samples is null ? [] : ToReadings(samples);
         }
     }
@@ -408,6 +409,8 @@ internal sealed unsafe class LevelZeroApi : IIntelApi
     private delegate* unmanaged[Cdecl]<IntPtr, ZesTempProperties*, int> _temperatureProperties;
     private delegate* unmanaged[Cdecl]<IntPtr, double*, int> _temperatureState;
     private delegate* unmanaged[Cdecl]<IntPtr, uint*, IntPtr*, int> _enumPower;
+    private delegate* unmanaged[Cdecl]<IntPtr, IntPtr*, int> _cardPowerDomain;
+    private delegate* unmanaged[Cdecl]<IntPtr, ZesPowerProperties*, int> _powerProperties;
     private delegate* unmanaged[Cdecl]<IntPtr, ZesPowerEnergyCounter*, int> _energyCounter;
     private delegate* unmanaged[Cdecl]<IntPtr, uint*, IntPtr*, int> _enumFans;
     private delegate* unmanaged[Cdecl]<IntPtr, int, int*, int> _fanState;
@@ -445,6 +448,9 @@ internal sealed unsafe class LevelZeroApi : IIntelApi
         {
             _enumPower = (delegate* unmanaged[Cdecl]<IntPtr, uint*, IntPtr*, int>)enumP;
             _energyCounter = (delegate* unmanaged[Cdecl]<IntPtr, ZesPowerEnergyCounter*, int>)energy;
+            IntPtr card = Export(lib, "zesDeviceGetCardPowerDomain", Source, false), pProps = Export(lib, "zesPowerGetProperties", Source, false);
+            if (card != 0) _cardPowerDomain = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr*, int>)card;
+            if (pProps != 0) _powerProperties = (delegate* unmanaged[Cdecl]<IntPtr, ZesPowerProperties*, int>)pProps;
         }
         IntPtr enumF = Export(lib, "zesDeviceEnumFans", Source, false), fanState = Export(lib, "zesFanGetState", Source, false);
         if (enumF != 0 && fanState != 0)
@@ -453,21 +459,30 @@ internal sealed unsafe class LevelZeroApi : IIntelApi
             _fanState = (delegate* unmanaged[Cdecl]<IntPtr, int, int*, int>)fanState;
         }
 
-        var devices = DevicesThroughZesInit(lib) ?? DevicesThroughZeInit(lib);
+        IntPtr zesInit = Export(lib, "zesInit", Source, false), zesDriverGet = Export(lib, "zesDriverGet", Source, false),
+               zesDeviceGet = Export(lib, "zesDeviceGet", Source, false);
+        var devices = ChooseInit(zesInit != 0 && zesDriverGet != 0 && zesDeviceGet != 0,
+            () => DevicesThroughZesInit(zesInit, zesDriverGet, zesDeviceGet), () => DevicesThroughZeInit(lib));
         if (devices is null || devices.Count == 0) return false;
         for (int i = 0; i < devices.Count; i++) AddDevice(devices[i], i);
         if (_devices.Count == 0) GpuTemperature.Note($"{Source}: no device with a readable sensor");
         return _devices.Count > 0;
     }
 
-    private List<IntPtr>? DevicesThroughZesInit(IntPtr lib)
+    /// <summary>
+    /// zesInit when the loader has it, else the legacy zeInit path. Never both: once zesInit was called,
+    /// a failure or zero devices ends Level Zero, since mixing the two init modes is unspecified.
+    /// </summary>
+    internal static List<IntPtr>? ChooseInit(bool hasZesInit, Func<List<IntPtr>?> viaZesInit, Func<List<IntPtr>?> viaZeInit)
+        => hasZesInit ? viaZesInit() : viaZeInit();
+
+    private static List<IntPtr>? DevicesThroughZesInit(IntPtr init, IntPtr driverGet, IntPtr deviceGet)
     {
-        IntPtr init = Export(lib, "zesInit", Source, false), driverGet = Export(lib, "zesDriverGet", Source, false), deviceGet = Export(lib, "zesDeviceGet", Source, false);
-        if (init == 0 || driverGet == 0 || deviceGet == 0) return null;
         int r = ((delegate* unmanaged[Cdecl]<uint, int>)init)(0);
         GpuTemperature.Note($"{Source}: zesInit(0) returned {Hex(r)}");
         if (r != 0) return null;
         var d = Devices((delegate* unmanaged[Cdecl]<uint*, IntPtr*, int>)driverGet, (delegate* unmanaged[Cdecl]<IntPtr, uint*, IntPtr*, int>)deviceGet, "zesDriverGet", "zesDeviceGet");
+        if (d.Count == 0) GpuTemperature.Note($"{Source}: zesInit found no devices");
         return d.Count > 0 ? d : null;
     }
 
@@ -475,25 +490,26 @@ internal sealed unsafe class LevelZeroApi : IIntelApi
     {
         IntPtr init = Export(lib, "zeInit", Source), driverGet = Export(lib, "zeDriverGet", Source), deviceGet = Export(lib, "zeDeviceGet", Source);
         if (init == 0 || driverGet == 0 || deviceGet == 0) return null;
-        EnableSysman();
+        SetSysmanVariable(true);
         int r = ((delegate* unmanaged[Cdecl]<uint, int>)init)(0);
+        SetSysmanVariable(false);   // read during zeInit only; hashcat and other children must not inherit it
         GpuTemperature.Note($"{Source}: zeInit(0) with ZES_ENABLE_SYSMAN=1 returned {Hex(r)}");
         if (r != 0) return null;
         return Devices((delegate* unmanaged[Cdecl]<uint*, IntPtr*, int>)driverGet, (delegate* unmanaged[Cdecl]<IntPtr, uint*, IntPtr*, int>)deviceGet, "zeDriverGet", "zeDeviceGet");
     }
 
-    /// <summary>Sets ZES_ENABLE_SYSMAN=1 in the Win32 environment and in the C runtime's copy, which getenv reads.</summary>
-    private static void EnableSysman()
+    /// <summary>Sets ZES_ENABLE_SYSMAN=1, or removes it, in the Win32 environment and in the C runtime's copy, which getenv reads.</summary>
+    private static void SetSysmanVariable(bool on)
     {
-        Environment.SetEnvironmentVariable("ZES_ENABLE_SYSMAN", "1");
+        Environment.SetEnvironmentVariable("ZES_ENABLE_SYSMAN", on ? "1" : null);
         IntPtr ucrt = LoadSystemLibrary("ucrtbase.dll", Source);
         if (ucrt == IntPtr.Zero) return;
         IntPtr putenv = Export(ucrt, "_putenv_s", Source, false);
         if (putenv == IntPtr.Zero) return;
         int r;
-        fixed (byte* name = "ZES_ENABLE_SYSMAN\0"u8, one = "1\0"u8)
-            r = ((delegate* unmanaged[Cdecl]<byte*, byte*, int>)putenv)(name, one);
-        GpuTemperature.Note($"{Source}: _putenv_s(ZES_ENABLE_SYSMAN=1) returned {r}");
+        fixed (byte* name = "ZES_ENABLE_SYSMAN\0"u8, value = on ? "1\0"u8 : "\0"u8)   // an empty value removes it
+            r = ((delegate* unmanaged[Cdecl]<byte*, byte*, int>)putenv)(name, value);
+        GpuTemperature.Note($"{Source}: _putenv_s(ZES_ENABLE_SYSMAN={(on ? "1" : "")}) returned {r}");
     }
 
     private static List<IntPtr> Devices(delegate* unmanaged[Cdecl]<uint*, IntPtr*, int> driverGet, delegate* unmanaged[Cdecl]<IntPtr, uint*, IntPtr*, int> deviceGet,
@@ -581,13 +597,38 @@ internal sealed unsafe class LevelZeroApi : IIntelApi
             finally { Free(tp); }
         }
         var sensors = gpu.Count > 0 ? gpu : global;
-        IntPtr power = IntPtr.Zero;
-        if (_enumPower != null)
-            power = Enumerate(_enumPower, dev, "zesDeviceEnumPowerDomains").FirstOrDefault();
+        IntPtr power = _enumPower != null ? PowerDomain(dev, name) : IntPtr.Zero;
         var fans = _enumFans != null ? Enumerate(_enumFans, dev, "zesDeviceEnumFans") : [];
         GpuTemperature.Note($"{Source}: {name}: {all.Count} temperature sensor(s) (types {string.Join(",", types)}), using {sensors.Count} {(gpu.Count > 0 ? "GPU" : "global")} sensor(s); " +
                             $"power domain {(power != IntPtr.Zero ? "found" : "none")}; {fans.Count} fan(s)");
         if (sensors.Count > 0 || power != IntPtr.Zero) _devices.Add(new Device(name, sensors, power, fans));
+    }
+
+    /// <summary>The card power domain when the loader has zesDeviceGetCardPowerDomain, else the first domain not on a sub-device, else the first.</summary>
+    private IntPtr PowerDomain(IntPtr dev, string name)
+    {
+        if (_cardPowerDomain != null)
+        {
+            IntPtr card = IntPtr.Zero;
+            int r = _cardPowerDomain(dev, &card);
+            GpuTemperature.Note($"{Source}: {name}: zesDeviceGetCardPowerDomain returned {Hex(r)}");
+            if (r == 0 && card != IntPtr.Zero) return card;
+        }
+        var domains = Enumerate(_enumPower, dev, "zesDeviceEnumPowerDomains");
+        if (_powerProperties != null)
+            foreach (var h in domains)
+            {
+                var p = Alloc<ZesPowerProperties>();
+                try
+                {
+                    p->stype = ZesStructureTypePowerProperties;
+                    int r = _powerProperties(h, p);
+                    if (r != 0) { GpuTemperature.Note($"{Source}: {name}: zesPowerGetProperties returned {Hex(r)}"); continue; }
+                    if (p->onSubdevice == 0) return h;
+                }
+                finally { Free(p); }
+            }
+        return domains.FirstOrDefault();
     }
 
     public IReadOnlyList<IntelDeviceSample> Sample()

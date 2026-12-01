@@ -109,6 +109,42 @@ public class IntelTelemetryTests
     }
 
     [Fact]
+    public void OnlyTimeoutsInARowDisableTheSource()
+    {
+        var gate = new SemaphoreSlim(0);
+        var api = new FuncApi(() => { gate.Wait(); return [Dev("arc", 60)]; });
+        var src = IntelGpuSource.TryCreate(api, TimeSpan.FromMilliseconds(300))!;
+        Assert.Equal(-1, src.ReadHottest());
+        Assert.Equal(-1, src.ReadHottest());                // two timeouts in a row
+        gate.Release();
+        Assert.Equal(60, src.ReadHottest());                // the stuck call finishes: the count resets
+        Assert.Equal(-1, src.ReadHottest());
+        Assert.Equal(-1, src.ReadHottest());
+        Assert.False(src.Disabled);
+        Assert.Equal(-1, src.ReadHottest());
+        Assert.True(src.Disabled);
+        gate.Release(10);
+    }
+
+    private sealed class FuncApi(Func<IReadOnlyList<IntelDeviceSample>> sample) : IIntelApi
+    {
+        public string Name => "Intel Func";
+        public bool Init() => true;
+        public IReadOnlyList<IntelDeviceSample> Sample() => sample();
+    }
+
+    [Fact]
+    public void FailedZesInitNeverFallsBackToZeInit()
+    {
+        int ze = 0;
+        Assert.Null(LevelZeroApi.ChooseInit(true, () => null, () => { ze++; return [(IntPtr)1]; }));
+        Assert.Null(LevelZeroApi.ChooseInit(true, () => null, () => { ze++; return [(IntPtr)1]; }));
+        Assert.Equal(0, ze);
+        Assert.Single(LevelZeroApi.ChooseInit(false, () => throw new InvalidOperationException("zesInit must not run"), () => { ze++; return [(IntPtr)1]; })!);
+        Assert.Equal(1, ze);
+    }
+
+    [Fact]
     public void ThrowingSampleGivesNoReading()
     {
         var src = Source(new ThrowingApi());
@@ -188,6 +224,13 @@ public class IntelTelemetryTests
         Assert.Equal(24, (int)Marshal.OffsetOf<IntelNative.ZesTempProperties>("subdeviceId"));
         Assert.Equal(32, (int)Marshal.OffsetOf<IntelNative.ZesTempProperties>("maxTemperature"));
         Assert.Equal(42, (int)Marshal.OffsetOf<IntelNative.ZesTempProperties>("isThreshold2Supported"));
+
+        Assert.Equal(40, sizeof(IntelNative.ZesPowerProperties));
+        Assert.Equal(16, (int)Marshal.OffsetOf<IntelNative.ZesPowerProperties>("onSubdevice"));
+        Assert.Equal(20, (int)Marshal.OffsetOf<IntelNative.ZesPowerProperties>("subdeviceId"));
+        Assert.Equal(24, (int)Marshal.OffsetOf<IntelNative.ZesPowerProperties>("canControl"));
+        Assert.Equal(28, (int)Marshal.OffsetOf<IntelNative.ZesPowerProperties>("defaultLimit"));
+        Assert.Equal(36, (int)Marshal.OffsetOf<IntelNative.ZesPowerProperties>("maxLimit"));
 
         Assert.Equal(16, sizeof(IntelNative.ZesPowerEnergyCounter));
         Assert.Equal(8, (int)Marshal.OffsetOf<IntelNative.ZesPowerEnergyCounter>("timestamp"));
