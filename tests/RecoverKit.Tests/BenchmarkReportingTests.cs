@@ -206,6 +206,36 @@ public sealed class BenchmarkReportingTests
     }
 
     [Fact]
+    public async Task GuardedBenchmarkNeverFallsBackToStandaloneBenchmark()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        string directory = Directory.CreateTempSubdirectory("rk-benchmark-guard-").FullName;
+        try
+        {
+            string exe = Path.Combine(directory, "hashcat");
+            await File.WriteAllTextAsync(exe, """
+                #!/bin/sh
+                case " $* " in
+                  *" --version "*) echo v8.0.0; exit 0;;
+                  *" --hash-info "*) echo '{}'; exit 0;;
+                  *" -b "*|*" -B "*) touch "$0.benchmark"; echo '1:15700:1:1:1:123'; exit 0;;
+                esac
+                echo '{}'
+                """);
+            File.SetUnixFileMode(exe, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var tool = HashcatTool.ForExe(exe);
+            var settings = new Settings { UseNativeCpuEngine = false, OptimizedKernels = false, GpuTempGuard = true };
+            SpeedProbe.Details? details = null;
+            var result = await SpeedProbe.MeasureAsync(tool, settings, [], 15700, TimeSpan.FromSeconds(1), default, measuredWith: d => details = d);
+            Assert.Equal(0, result.Speed);
+            Assert.False(File.Exists(exe + ".benchmark"));
+            Assert.NotNull(details);
+            Assert.Equal("not measured: no example hash for this mode", details.Engine);
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    [Fact]
     public async Task QuickStandaloneBenchmarkPassesExtraArgumentsToHashcat()
     {
         if (OperatingSystem.IsWindows()) return;

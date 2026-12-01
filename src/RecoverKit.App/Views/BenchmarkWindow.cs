@@ -135,6 +135,7 @@ public sealed class BenchmarkWindow : Window
         if (d is null) return lines;
         if (d.Length > 0) lines.Add($"Test passwords: {d.Length} characters");
         if (speed > 0 && d.Cpu > 0 && d.Gpu > 0) lines.Add($"Measured separately: GPU {d.Gpu:N0}, CPU {d.Cpu:N0}");
+        if (d.Throttle is { Throttled: true } throttle) lines.AddRange(throttle.ReportLines());
         lines.AddRange(BenchmarkSetup.RowSettings(d.Execution, setup).Select(DiagnosticHtml.Scrub));
         lines.Add("hashcat arguments: " + (d.Arguments.Length == 0 ? "none (built-in CPU or measurement not started)" : d.Arguments));
         return lines;

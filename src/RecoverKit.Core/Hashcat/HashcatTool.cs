@@ -62,6 +62,8 @@ public sealed class HashModeInfo
     public string? BenchmarkMask { get; init; }
     public string? BenchmarkCharset1 { get; init; }
     public string? ExampleHash { get; init; }
+    /// <summary>hashcat's example_hash_format, e.g. "plain" or "hex-encoded (binary file only)".</summary>
+    public string? ExampleHashFormat { get; init; }
     public int PureBenchmarkLength { get; init; }
     public int BenchmarkLength => Native.MaskSpace.FromHashcatArgs(["-a", "3", "-1", BenchmarkCharset1 ?? "", BenchmarkMask ?? ""])?.MaxLength ?? 0;
 }
@@ -510,6 +512,7 @@ public sealed partial class HashcatTool
             BenchmarkMask = mask ?? (e.TryGetProperty("benchmark_mask", out var pureMask) ? pureMask.GetString() : null),
             BenchmarkCharset1 = charset ?? (e.TryGetProperty("benchmark_charset1", out var bc) ? bc.GetString() : null),
             ExampleHash = e.TryGetProperty("example_hash", out var example) ? example.GetString() : null,
+            ExampleHashFormat = e.TryGetProperty("example_hash_format", out var exampleFormat) ? exampleFormat.GetString() : null,
         };
     }
 

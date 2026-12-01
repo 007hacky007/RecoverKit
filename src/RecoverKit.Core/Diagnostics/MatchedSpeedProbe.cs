@@ -6,6 +6,25 @@ using RecoverKit.Core.Native;
 
 namespace RecoverKit.Core.Diagnostics;
 
+/// <summary>How the GPU guard held back a guarded benchmark run, so a low rate is not taken for the card's real speed.</summary>
+public sealed record ThrottleInfo(int Pauses, TimeSpan Paused, int HottestC, int DutyPercent)
+{
+    public bool Throttled => Pauses > 0 || DutyPercent < 100;
+
+    /// <summary>The benchmark report lines, empty when nothing was throttled.</summary>
+    public IReadOnlyList<string> ReportLines()
+    {
+        var lines = new List<string>();
+        if (Pauses > 0)
+            lines.Add($"Throttled by the GPU temperature limit: paused {Pauses} time{(Pauses == 1 ? "" : "s")}, " +
+                $"{(int)Math.Round(Paused.TotalSeconds)} s in total, " +
+                (HottestC >= 0 ? $"hottest {HottestC} C" : "hottest temperature not reported") +
+                "; the rate is lower than the GPU can reach");
+        if (DutyPercent < 100) lines.Add($"GPU duty cycle {DutyPercent}%: the rate is limited by it");
+        return lines;
+    }
+}
+
 /// <summary>A simultaneous CPU/GPU probe with identical target, charset and candidate length.</summary>
 public static class MatchedSpeedProbe
 {
@@ -44,6 +63,138 @@ public static class MatchedSpeedProbe
         };
     }
 
+    /// <summary>
+    /// A guarded timed attack on hashcat's example hash for a mode without a built-in benchmark hash:
+    /// hashcat's benchmark mask, the user's guard, duty cycle and settings, and no potfile. Null when
+    /// hashcat has no example hash or benchmark mask for the mode.
+    /// </summary>
+    internal static RunRequest? CreateExampleRequest(int mode, HashModeInfo info, Settings settings, IReadOnlyList<BackendDevice> devices,
+        string directory, TimeSpan duration, bool optimized)
+    {
+        if (string.IsNullOrEmpty(info.ExampleHash) || info.BenchmarkMask is null) return null;
+        var copy = JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(settings))!;
+        copy.PerformanceChoice = settings.PerformanceChoice;
+        copy.CpuPerformanceChoice = settings.CpuPerformanceChoice;
+        copy.GpuPerformanceChoice = settings.GpuPerformanceChoice;
+        copy.ZipGpuPerformanceChoice = settings.ZipGpuPerformanceChoice;
+        copy.DontUsePasswordCache = true;
+        copy.SessionsDir = directory;
+        var attack = new PreparedAttack { Description = "Guarded timed attack on hashcat's example hash" };
+        attack.Args.AddRange(["-a", "3"]);
+        if (!string.IsNullOrEmpty(info.BenchmarkCharset1) && info.BenchmarkCharset1 != "N/A") attack.Args.AddRange(["-1", info.BenchmarkCharset1]);
+        attack.Args.Add(info.BenchmarkMask);
+        attack.Args.AddRange(["--runtime", Math.Max(3, (int)Math.Ceiling(duration.TotalSeconds)).ToString(), "--restore-disable", "--logfile-disable", "--keep-guessing"]);
+        return new RunRequest
+        {
+            Mode = mode, HashFile = Path.Combine(directory, "synthetic.hash"), Attack = attack,
+            SessionName = "probe-" + Guid.NewGuid().ToString("N"), SessionDir = directory,
+            Settings = copy, GpuOnly = true, Guard = HashcatRunner.GuardFor(copy, devices), UseOptimizedKernel = optimized,
+        };
+    }
+
+    /// <summary>The hash file content for hashcat's example hash: the decoded bytes for modes that read a binary file.</summary>
+    internal static byte[] ExampleHashBytes(HashModeInfo info)
+        => info.ExampleHashFormat?.Contains("binary", StringComparison.OrdinalIgnoreCase) == true
+            ? Convert.FromHexString(info.ExampleHash ?? "")
+            : System.Text.Encoding.UTF8.GetBytes((info.ExampleHash ?? "") + "\n");
+
+    /// <summary>
+    /// The GPU rate of a guarded timed attack on hashcat's example hash, or 0 when it cannot be measured
+    /// (no example hash, power limit not applied, or hashcat failed). Never runs hashcat's unguarded -b.
+    /// </summary>
+    public static async Task<double> MeasureExampleAsync(HashcatTool tool, Settings settings, IReadOnlyList<BackendDevice> devices,
+        int mode, TimeSpan duration, CancellationToken ct, Action<ThrottleInfo>? throttled = null)
+    {
+        if (!await PowerLimitAllowsAsync(settings))
+        {
+            DebugLog.Warn($"Guarded example speed probe, mode {mode}: GPU blocked by power limit; rate 0/s.");
+            return 0;
+        }
+        var info = await tool.ModeInfoAsync(mode, 3, ct);
+        if (info is null) return 0;
+        var directory = Directory.CreateTempSubdirectory("rk-speed-probe-").FullName;
+        try
+        {
+            var request = CreateExampleRequest(mode, info, settings, devices, directory, duration,
+                settings.OptimizedKernels && (settings.PerformanceChoice?.Optimized ?? settings.GpuPerformanceChoice?.Optimized) != false
+                && info.HasOptimizedKernel);
+            if (request is null)
+            {
+                DebugLog.Warn($"Guarded example speed probe, mode {mode}: hashcat has no example hash or benchmark mask; rate 0/s.");
+                return 0;
+            }
+            byte[] content;
+            try { content = ExampleHashBytes(info); }
+            catch (FormatException)
+            {
+                DebugLog.Warn($"Guarded example speed probe, mode {mode}: example hash is not valid hex; rate 0/s.");
+                return 0;
+            }
+            DebugLog.RegisterHashes(info.ExampleHash);
+            await File.WriteAllBytesAsync(request.HashFile, content, ct);
+            var (_, gpu) = await RunGuardedAsync(tool, devices, request, mode, duration, null, throttled, ct);
+            return gpu;
+        }
+        finally
+        {
+            try { Directory.Delete(directory, true); } catch (IOException) { }
+        }
+    }
+
+    /// <summary>
+    /// What the guard did during a measurement. A pause still open at <paramref name="end"/> counts until then;
+    /// the hottest temperature is the highest one the events report (-1 when none does).
+    /// </summary>
+    internal static ThrottleInfo Summarize(IReadOnlyList<(DateTime At, ThermalEvent Event)> events, DateTime end, int dutyPercent)
+    {
+        int pauses = 0, hottest = -1;
+        var paused = TimeSpan.Zero;
+        DateTime? since = null;
+        foreach (var (at, e) in events)
+        {
+            hottest = Math.Max(hottest, e.Temperature);
+            if (e.State == ThermalState.Paused && since is null) { pauses++; since = at; }
+            else if (e.State == ThermalState.Normal && since is { } start) { paused += at - start; since = null; }
+        }
+        if (since is { } open && end > open) paused += end - open;
+        return new ThrottleInfo(pauses, paused, hottest, dutyPercent);
+    }
+
+    /// <summary>Runs a guarded probe request through hashcat and reports what the guard did.</summary>
+    private static async Task<(double Cpu, double Gpu)> RunGuardedAsync(HashcatTool tool, IReadOnlyList<BackendDevice> devices,
+        RunRequest request, int mode, TimeSpan duration, Func<CancellationToken, double>? measureCpu,
+        Action<ThrottleInfo>? throttled, CancellationToken ct)
+    {
+        var runner = new HashcatRunner(tool) { KnownDevices = devices };
+        var events = new List<(DateTime At, ThermalEvent Event)>();
+        int hottest = -1;
+        runner.Thermal += e => { lock (events) events.Add((DateTime.UtcNow, e)); };
+        try
+        {
+            return await MeasureAsync(mode, duration, (received, token) =>
+            {
+                runner.StatusReceived += received;
+                runner.StatusReceived += status =>
+                {
+                    int t = ThermalGuard.Hottest(status.Devices);
+                    lock (events) hottest = Math.Max(hottest, t);
+                };
+                return runner.RunAsync(request, token);
+            }, measureCpu, ct);
+        }
+        finally
+        {
+            ThrottleInfo info;
+            lock (events)
+            {
+                var summary = Summarize(events.ToArray(), DateTime.UtcNow, request.Guard?.DutyPercent ?? 100);
+                info = summary with { HottestC = Math.Max(summary.HottestC, hottest) };
+            }
+            if (info.Throttled) DebugLog.Info($"Guarded speed probe, mode {mode}: {string.Join("; ", info.ReportLines())}.");
+            throttled?.Invoke(info);
+        }
+    }
+
     public static double CombinedRate(double cpu, double gpu) => cpu > 0 && gpu > 0 ? cpu + gpu : 0;
 
     public static async Task<bool> PowerLimitAllowsAsync(Settings settings)
@@ -54,7 +205,8 @@ public static class MatchedSpeedProbe
     }
 
     public static async Task<(double Cpu, double Gpu)> MeasureAsync(HashcatTool tool, Settings settings,
-        IReadOnlyList<BackendDevice> devices, int mode, int threads, TimeSpan duration, bool hybrid, CancellationToken ct)
+        IReadOnlyList<BackendDevice> devices, int mode, int threads, TimeSpan duration, bool hybrid, CancellationToken ct,
+        Action<ThrottleInfo>? throttled = null)
     {
         if (!await PowerLimitAllowsAsync(settings))
         {
@@ -69,12 +221,9 @@ public static class MatchedSpeedProbe
                 && (await tool.ModeInfoAsync(mode))?.HasOptimizedKernel == true);
             DebugLog.RegisterHashes(HashLine(mode));
             await File.WriteAllTextAsync(request.HashFile, HashLine(mode) + "\n", ct);
-            var runner = new HashcatRunner(tool) { KnownDevices = devices };
-            return await MeasureAsync(mode, duration, (received, token) =>
-            {
-                runner.StatusReceived += received;
-                return runner.RunAsync(request, token);
-            }, hybrid ? token => NativeKernels.Benchmark(mode, threads, duration, token, LengthFor(mode), NativeRunner.ThreadPriorityFor(settings.Priority)) : null, ct);
+            return await RunGuardedAsync(tool, devices, request, mode, duration,
+                hybrid ? token => NativeKernels.Benchmark(mode, threads, duration, token, LengthFor(mode), NativeRunner.ThreadPriorityFor(settings.Priority)) : null,
+                throttled, ct);
         }
         finally
         {

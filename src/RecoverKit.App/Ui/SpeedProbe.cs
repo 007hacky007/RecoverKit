@@ -50,6 +50,8 @@ internal static class SpeedProbe
         public int CpuThreads { get; init; }
         public List<string> Execution { get; init; } = [];
         public string Arguments { get; init; } = "";
+        /// <summary>What the GPU guard did during a guarded measurement; null when none ran.</summary>
+        public ThrottleInfo? Throttle { get; init; }
     }
 
     public static async Task<string?> MeasureWhirlpoolPathsAsync(HashcatTool hashcat, Settings preferences,
@@ -98,8 +100,9 @@ internal static class SpeedProbe
         {
             int threads = HybridRunner.CpuThreads(s, devices, hashcatRunning: true);
             if (hybrid) NativeKernels.ResetCpuPath(mode);
-            var (cpu, gpu) = await MatchedSpeedProbe.MeasureAsync(hashcat, s, devices, mode, threads, nativeDuration, hybrid, ct);
-            measuredWith?.Invoke(Describe(length, hybrid ? cpu : 0, gpu, false, hybrid, hybrid ? threads : 0));
+            ThrottleInfo? throttle = null;
+            var (cpu, gpu) = await MatchedSpeedProbe.MeasureAsync(hashcat, s, devices, mode, threads, nativeDuration, hybrid, ct, t => throttle = t);
+            measuredWith?.Invoke(Describe(length, hybrid ? cpu : 0, gpu, false, hybrid, hybrid ? threads : 0) with { Throttle = throttle });
             if (gpu <= 0 || hybrid && cpu <= 0) return (0, false);
             if (hybrid) cpuPathMeasured?.Invoke(NativeKernels.CpuPath(mode, actualOnly: true));
             preferences.GpuSpeedByMode[mode] = gpu;
@@ -108,11 +111,25 @@ internal static class SpeedProbe
             return (hybrid ? MatchedSpeedProbe.CombinedRate(cpu, gpu) : gpu, false);
         }
 
-        // hashcat's standalone benchmark has no live guard. Keep configured limits intact by leaving this measurement out.
-        if (HashcatRunner.GuardFor(s, devices) is { Active: true } || !await MatchedSpeedProbe.PowerLimitAllowsAsync(s))
+        // hashcat's standalone benchmark has no live guard. With a guard, duty cycle or power limit configured,
+        // run a guarded timed attack on hashcat's example hash instead, and never fall back to -b.
+        if (HashcatRunner.GuardFor(s, devices) is { Active: true } || s.GpuPowerLimit && s.GpuPowerWatts.Count > 0)
         {
-            measuredWith?.Invoke(Describe(0, 0, 0, false, false, 0) with { Engine = "not measured: configured GPU guard, duty or power limit prevents a standalone benchmark" });
-            return (0, false);
+            ThrottleInfo? throttle = null;
+            double guarded = await MatchedSpeedProbe.MeasureExampleAsync(hashcat, s, devices, mode, nativeDuration, ct, t => throttle = t);
+            var info = await hashcat.ModeInfoAsync(mode, 3, ct);
+            string engine;
+            if (guarded > 0)
+            {
+                string selected = BenchmarkSetup.Engine(s, devices, false, false, 0, null, invocation.Arguments);
+                engine = "hashcat, guarded timed attack on hashcat's example hash"
+                    + (selected.StartsWith("hashcat, ", StringComparison.Ordinal) ? "; " + selected["hashcat, ".Length..] : "");
+            }
+            else if (string.IsNullOrEmpty(info?.ExampleHash) || info.BenchmarkMask is null) engine = "not measured: no example hash for this mode";
+            else if (!await MatchedSpeedProbe.PowerLimitAllowsAsync(s)) engine = "not measured: power limit not applied";
+            else engine = "not measured: the guarded timed attack on hashcat's example hash returned no rate";
+            measuredWith?.Invoke(Describe(info?.BenchmarkLength ?? 0, 0, 0, false, false, 0) with { Engine = engine, Throttle = throttle });
+            return (guarded, false);
         }
         var args = HashcatRunner.MustAvoidAppleOpenCl(mode, OperatingSystem.IsMacOS())
             ? HashcatRunner.MetalOnlyArguments(s, devices) : HashcatRunner.DeviceArguments(s, devices);

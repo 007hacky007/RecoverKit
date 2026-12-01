@@ -62,6 +62,126 @@ public class MatchedSpeedProbeTests
         Assert.Equal("probe", request.SessionDir);
     }
 
+    private static HashModeInfo ExampleInfo(string? hash = "x", string? mask = "?b?b?b?b?b?b?b") => new()
+    {
+        Mode = 11600, Name = "7-Zip", ExampleHash = hash, BenchmarkMask = mask, BenchmarkCharset1 = null,
+    };
+
+    [Fact]
+    public void ExampleRequestUsesExampleHashMaskAndGuard()
+    {
+        var settings = new Settings { GpuTempGuard = true, GpuTempLimit = 80, DontUsePasswordCache = false };
+        var request = MatchedSpeedProbe.CreateExampleRequest(11600, ExampleInfo(), settings, [], "probe", TimeSpan.FromSeconds(8), false);
+        Assert.NotNull(request);
+        Assert.True(request.Guard is { Active: true });
+        var args = request.Attack.Args;
+        Assert.Equal("-a", args[0]);
+        Assert.Equal("3", args[1]);
+        Assert.Contains("?b?b?b?b?b?b?b", args);
+        Assert.DoesNotContain("-1", args);
+        Assert.Contains("--runtime", args);
+        Assert.Contains("--restore-disable", args);
+        Assert.Contains("--logfile-disable", args);
+        Assert.Contains("--keep-guessing", args);
+        Assert.DoesNotContain("-b", args);
+        Assert.True(request.Settings.DontUsePasswordCache);
+        Assert.False(settings.DontUsePasswordCache);
+        Assert.Equal(Path.Combine("probe", "synthetic.hash"), request.HashFile);
+        Assert.Equal(11600, request.Mode);
+    }
+
+    [Fact]
+    public void ExampleRequestPassesCustomCharset()
+    {
+        var info = new HashModeInfo { Mode = 1, ExampleHash = "x", BenchmarkMask = "?1?1?1", BenchmarkCharset1 = "?l?d" };
+        var request = MatchedSpeedProbe.CreateExampleRequest(1, info, new Settings(), [], "probe", TimeSpan.FromSeconds(8), false);
+        Assert.NotNull(request);
+        Assert.Equal(["-a", "3", "-1", "?l?d", "?1?1?1"], request.Attack.Args.Take(5));
+    }
+
+    [Fact]
+    public void ExampleRequestNeedsExampleHashAndMask()
+    {
+        Assert.Null(MatchedSpeedProbe.CreateExampleRequest(11600, ExampleInfo(hash: null), new Settings(), [], "probe", TimeSpan.FromSeconds(8), false));
+        Assert.Null(MatchedSpeedProbe.CreateExampleRequest(11600, ExampleInfo(hash: ""), new Settings(), [], "probe", TimeSpan.FromSeconds(8), false));
+        Assert.Null(MatchedSpeedProbe.CreateExampleRequest(11600, ExampleInfo(mask: null), new Settings(), [], "probe", TimeSpan.FromSeconds(8), false));
+    }
+
+    [Fact]
+    public void ExampleRequestKeepsDuty()
+    {
+        var request = MatchedSpeedProbe.CreateExampleRequest(11600, ExampleInfo(), new Settings { GpuDutyPercent = 50 }, [], "probe", TimeSpan.FromSeconds(8), false);
+        Assert.NotNull(request);
+        Assert.NotNull(request.Guard);
+        Assert.Equal(50, request.Guard.DutyPercent);
+    }
+
+    [Fact]
+    public void ExampleHashFromBinaryFileIsWrittenAsBytes()
+    {
+        var info = new HashModeInfo { Mode = 6211, ExampleHash = "00ff10", ExampleHashFormat = "hex-encoded (binary file only)" };
+        Assert.Equal(new byte[] { 0, 255, 16 }, MatchedSpeedProbe.ExampleHashBytes(info));
+        var plain = new HashModeInfo { Mode = 11600, ExampleHash = "$7z$0", ExampleHashFormat = "plain" };
+        Assert.Equal("$7z$0\n"u8.ToArray(), MatchedSpeedProbe.ExampleHashBytes(plain));
+    }
+
+    private static readonly DateTime T0 = new(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public void SummarizeCountsPausesAndTime()
+    {
+        var events = new List<(DateTime, ThermalEvent)>
+        {
+            (T0, new ThermalEvent(ThermalState.Paused, 85, 84, 80)),
+            (T0.AddSeconds(10), new ThermalEvent(ThermalState.Normal, 79, 84, 80)),
+            (T0.AddSeconds(20), new ThermalEvent(ThermalState.Paused, 86, 84, 80)),
+        };
+        var info = MatchedSpeedProbe.Summarize(events, T0.AddSeconds(24), 100);
+        Assert.Equal(2, info.Pauses);
+        Assert.Equal(TimeSpan.FromSeconds(14), info.Paused);
+        Assert.True(info.Throttled);
+    }
+
+    [Fact]
+    public void SummarizeNoEventsIsNotThrottled()
+    {
+        var info = MatchedSpeedProbe.Summarize([], T0, 100);
+        Assert.False(info.Throttled);
+        Assert.Empty(info.ReportLines());
+    }
+
+    [Fact]
+    public void SummarizeDutyBelow100IsThrottled()
+    {
+        var info = MatchedSpeedProbe.Summarize([], T0, 50);
+        Assert.True(info.Throttled);
+        Assert.Equal(["GPU duty cycle 50%: the rate is limited by it"], info.ReportLines());
+    }
+
+    [Fact]
+    public void SummarizeHottestFromEvents()
+    {
+        var events = new List<(DateTime, ThermalEvent)>
+        {
+            (T0, new ThermalEvent(ThermalState.Paused, 80, 84, 80)),
+            (T0.AddSeconds(1), new ThermalEvent(ThermalState.Normal, 86, 84, 80)),
+            (T0.AddSeconds(2), new ThermalEvent(ThermalState.Paused, -1, 84, 80)),
+        };
+        Assert.Equal(86, MatchedSpeedProbe.Summarize(events, T0.AddSeconds(3), 100).HottestC);
+    }
+
+    [Fact]
+    public void ThrottleReportLinesMatchReportText()
+    {
+        var info = new ThrottleInfo(2, TimeSpan.FromSeconds(14), 86, 50);
+        Assert.Equal([
+            "Throttled by the GPU temperature limit: paused 2 times, 14 s in total, hottest 86 C; the rate is lower than the GPU can reach",
+            "GPU duty cycle 50%: the rate is limited by it",
+        ], info.ReportLines());
+        Assert.Equal(["Throttled by the GPU temperature limit: paused 1 time, 3 s in total, hottest temperature not reported; the rate is lower than the GPU can reach"],
+            new ThrottleInfo(1, TimeSpan.FromSeconds(2.6), -1, 100).ReportLines());
+    }
+
     [Fact]
     public void HybridRateRequiresBothEngines()
     {
