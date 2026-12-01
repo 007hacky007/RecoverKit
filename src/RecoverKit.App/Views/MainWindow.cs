@@ -331,7 +331,7 @@ public sealed partial class MainWindow : Window
             PillState.Hot => Palette.WarnBrush,
             _ => Palette.DimBrush,
         };
-        _pillText.Text = _gpuTemp >= 0 && state != PillState.Hot ? $"{_pillBase}  ·  GPU {_gpuTemp} °C" : _pillBase;
+        _pillText.Text = _gpuTemp >= 0 && state != PillState.Hot ? $"{_pillBase}  ·  {GpuText(_gpuTemp, PolledHottest()?.PowerWatts ?? -1)}" : _pillBase;
     }
 
     private static void AutomationProperties(Control c, string name) => Avalonia.Automation.AutomationProperties.SetName(c, name);
@@ -1484,7 +1484,7 @@ public sealed partial class MainWindow : Window
         _progress.Value = Math.Clamp(s.Fraction, 0, 1);
         if (_current is not null) Title = $"{(int)(s.Fraction * 100)}% - {AppName} - {Path.GetFileName(_current.FilePath)}";
         _statusRight.Text = s.StatusText;
-        _gpuTemp = HottestGpu(s);
+        _gpuTemp = HottestGpu(s) is >= 0 and var reported ? reported : PolledHottest()?.TemperatureC ?? -1;
         if (_thermal is { State: ThermalState.Paused } th)
         {
             _estTime.Text = "Paused";

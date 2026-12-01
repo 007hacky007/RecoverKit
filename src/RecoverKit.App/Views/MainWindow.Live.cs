@@ -43,6 +43,8 @@ public sealed partial class MainWindow
     private int _stepIndex = -1;
     private DateTime _attackStarted;
     private DispatcherTimer? _uiTimer;
+    private CancellationTokenSource? _sensorPoll;
+    private volatile IReadOnlyList<GpuReading> _polled = [];
     private volatile HashcatStatus? _latest;
     private HashcatStatus? _applied;
     private DateTime _lastSample;
@@ -142,6 +144,7 @@ public sealed partial class MainWindow
     private void HideLive()
     {
         StopUiTimer();
+        StopSensorPoll();
         _liveActive = false;
         _live.IsVisible = _foundCard.IsVisible = _detailsToggle.IsVisible = false;
         _infoScroll.IsVisible = true;
@@ -180,9 +183,61 @@ public sealed partial class MainWindow
         if (badge is not null) _fileCard.SetBadge(badge, FileCard.BadgeKind.Accent);
         _uiTimer ??= new DispatcherTimer(TimeSpan.FromMilliseconds(125), DispatcherPriority.Background, (_, _) => OnUiTick());
         _uiTimer.Start();
+        StartSensorPoll();
     }
 
     private void StopUiTimer() => _uiTimer?.Stop();
+
+    /// <summary>
+    /// While an attack runs, samples the external GPU sensors every 5 s on a worker thread (detection and
+    /// the driver calls can block for seconds) and only posts the result to the UI thread.
+    /// </summary>
+    private void StartSensorPoll()
+    {
+        StopSensorPoll();
+        var cts = _sensorPoll = new CancellationTokenSource();
+        var token = cts.Token;
+        _ = Task.Run(async () =>
+        {
+            while (!token.IsCancellationRequested)
+            {
+                IReadOnlyList<GpuReading> readings = [];
+                try { if (GpuTemperature.External is not null) readings = GpuTemperature.Readings(); }
+                catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or InvalidOperationException or IOException or System.ComponentModel.Win32Exception)
+                { DebugLog.Info("GPU sensor poll failed: " + ex.Message); }
+                if (token.IsCancellationRequested) return;
+                _polled = readings;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (token.IsCancellationRequested) return;
+                    // hashcat's own temperature wins, so only fill the gap when it reports none.
+                    if (_latest is { } st && HottestGpu(st) >= 0) return;
+                    if (_thermal is not { State: ThermalState.Paused }) _gpuTemp = PolledHottest()?.TemperatureC ?? -1;
+                    SetPill(_pillState);
+                });
+                try { await Task.Delay(TimeSpan.FromSeconds(5), token); }
+                catch (OperationCanceledException) { return; }
+            }
+        }, token);
+    }
+
+    private void StopSensorPoll()
+    {
+        _sensorPoll?.Cancel();
+        _sensorPoll?.Dispose();
+        _sensorPoll = null;
+        _polled = [];
+    }
+
+    /// <summary>The hottest device of the last sensor poll, or null when none gave a temperature.</summary>
+    private GpuReading? PolledHottest() => PolledHottest(_polled);
+
+    internal static GpuReading? PolledHottest(IReadOnlyList<GpuReading> readings)
+        => readings.Where(r => r.TemperatureC >= 0).OrderByDescending(r => r.TemperatureC).FirstOrDefault();
+
+    /// <summary>"GPU 54 °C" plus "  ·  38 W" when the power is known.</summary>
+    internal static string GpuText(int temperatureC, double powerWatts)
+        => powerWatts >= 0 ? $"GPU {temperatureC} °C  ·  {Math.Round(powerWatts):0} W" : $"GPU {temperatureC} °C";
 
     /// <summary>At most 8 updates a second, whatever rate the engine reports at; one speed sample a second.</summary>
     private void OnUiTick()
@@ -349,6 +404,7 @@ public sealed partial class MainWindow
         _thermalText.Text = temperature >= 0
             ? $"Paused: GPU at {temperature} °C, resumes below {resumeBelow} °C"
             : $"Paused: the GPU is too hot, resumes below {resumeBelow} °C";
+        if (PolledHottest() is { FanRpm: >= 0 } hot) _thermalText.Text += $", fan {hot.FanRpm} RPM";
     }
 
     // ------------------------------------------------------------------ end of an attack
@@ -357,6 +413,7 @@ public sealed partial class MainWindow
     private void FinishLive(SessionResult result)
     {
         StopUiTimer();
+        StopSensorPoll();
         if (_latest is { } last && !ReferenceEquals(last, _applied)) { _applied = last; UpdateLive(last); }
         if (_thermal?.State == ThermalState.Paused) OnThermal(new ThermalEvent(ThermalState.Normal, -1, _thermal.Limit, _thermal.ResumeBelow));
         _ticker.IsVisible = false;

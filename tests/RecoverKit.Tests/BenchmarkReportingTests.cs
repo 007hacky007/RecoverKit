@@ -10,6 +10,20 @@ namespace RecoverKit.Tests;
 public sealed class BenchmarkReportingTests
 {
     [Fact]
+    public void SensorsLineListsReadings()
+    {
+        var line = BenchmarkSetup.SensorsLine([new GpuReading("Intel(R) Arc(TM) A380 Graphics", 54, 38.2, 1200)], "Intel IGCL");
+        Assert.Equal("GPU sensors: Intel IGCL: Intel(R) Arc(TM) A380 Graphics 54 C, 38 W, fan 1200 RPM", line);
+    }
+
+    [Fact]
+    public void SensorsLineWithoutReadings() => Assert.Equal("GPU sensors: none readable", BenchmarkSetup.SensorsLine([], null));
+
+    [Fact]
+    public void SensorsLineOmitsUnknownParts()
+        => Assert.Equal("GPU sensors: Apple chip sensors: Chip 54 C", BenchmarkSetup.SensorsLine([new GpuReading("Chip", 54, -1.0, -1)], "Apple chip sensors"));
+
+    [Fact]
     public void SetupIncludesLimitsDisabledDevicesAndVerbatimExtras()
     {
         var gpu = new BackendDevice { Id = 1, Key = "OpenCL|GPU|0", Backend = "OpenCL", Type = "GPU", Name = "Test GPU", DriverVersion = "123.45" };

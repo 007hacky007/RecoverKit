@@ -153,14 +153,15 @@ public sealed class BenchmarkWindow : Window
     private string CpuLine => $"CPU [{_cpu}] {Platform.CpuFeatures()}, {Environment.ProcessorCount} threads";
     private string VersionLine => $"{MainWindow.AppName} Version {MainWindow.AppVersion} {Platform.Arch}";
 
-    private void Header()
+    private async Task Header()
     {
         Add("Results", bold: true);
         Add(VersionLine);
         Add($"Benchmark started: {_started:F}");
         Add(CpuLine);
         Add("Setup", bold: true);
-        _setup = BenchmarkSetup.Lines(_hashcat, _settings, _devices);
+        // Reading the GPU sensors calls into drivers, so the setup is built off the UI thread.
+        _setup = await Task.Run(() => BenchmarkSetup.Lines(_hashcat, _settings, _devices));
         foreach (string line in _setup) Add(line);
         Add("");
     }
@@ -169,7 +170,7 @@ public sealed class BenchmarkWindow : Window
     {
         _running = true;
         _started = DateTime.Now;
-        Header();
+        await Header();
         try
         {
             for (int i = 0; i < Entries.Length; i++)

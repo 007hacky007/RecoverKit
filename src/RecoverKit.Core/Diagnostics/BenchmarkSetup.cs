@@ -62,6 +62,8 @@ public static class BenchmarkSetup
         lines.Add("NVIDIA driver version: " + Known(string.Join(", ", nvidia.Select(d => d.DriverVersion).Where(v => v.Length > 0).Distinct())));
         lines.Add("CUDA version: " + Known(string.Join(", ", nvidia.Where(d => d.Backend == "CUDA").Select(d => d.BackendVersion).Where(v => v.Length > 0).Distinct())));
         lines.AddRange(ExecutionLines(settings));
+        int guard = lines.FindIndex(l => l.StartsWith("GPU temperature guard", StringComparison.Ordinal));
+        lines.Insert(guard + 1, SensorsNow());
         lines.Add($"Built-in CPU standalone threads: {(settings.MaxCpuThreads > 0 ? settings.MaxCpuThreads : settings.PerformanceChoice is { Engine: "cpu", Threads: > 0 } choice ? choice.Threads : settings.CpuPerformanceChoice?.Threads is > 0 ? settings.CpuPerformanceChoice.Threads : Environment.ProcessorCount)}; hybrid CPU threads: {HybridRunner.CpuThreads(settings, devices, hashcatRunning: true)}");
         lines.Add(ExtraPrefix + (string.IsNullOrWhiteSpace(settings.ExtraArguments) ? "none" : settings.ExtraArguments));
         if (!string.IsNullOrWhiteSpace(settings.ExtraArguments)) lines.Add("Extra arguments disable the built-in CPU engine and hybrid execution.");
@@ -88,6 +90,28 @@ public static class BenchmarkSetup
     private static string BackendName(NvidiaBackend value) => value switch { NvidiaBackend.Cuda => "CUDA", NvidiaBackend.OpenCl => "OpenCL", _ => "Automatic" };
 
     private static string Known(string value) => value.Length == 0 ? "unknown" : value;
+
+    /// <summary>"GPU sensors: Intel IGCL: Arc A380 54 C, 38 W, fan 1200 RPM"; unknown parts are left out.</summary>
+    public static string SensorsLine(IReadOnlyList<GpuReading> readings, string? sourceName)
+    {
+        if (readings.Count == 0) return "GPU sensors: none readable";
+        var parts = readings.Select(r =>
+        {
+            var sb = new System.Text.StringBuilder(r.Device).Append(' ').Append(r.TemperatureC.ToString(CultureInfo.InvariantCulture)).Append(" C");
+            if (r.PowerWatts >= 0) sb.Append(", ").Append(Math.Round(r.PowerWatts).ToString(CultureInfo.InvariantCulture)).Append(" W");
+            if (r.FanRpm >= 0) sb.Append(", fan ").Append(r.FanRpm.ToString(CultureInfo.InvariantCulture)).Append(" RPM");
+            return sb.ToString();
+        });
+        return "GPU sensors: " + (string.IsNullOrEmpty(sourceName) ? "" : sourceName + ": ") + string.Join("; ", parts);
+    }
+
+    /// <summary>The sensor line for this computer. Waits for detection and calls into drivers: never call it on the UI thread.</summary>
+    private static string SensorsNow()
+    {
+        foreach (var l in GpuTemperature.DetectionLog) DebugLog.Info("GPU sensor detection: " + l);
+        var source = GpuTemperature.External;
+        return SensorsLine(source is null ? [] : GpuTemperature.Readings().Where(r => r.TemperatureC >= 0).ToList(), source?.Name);
+    }
 
     public static List<string> ExecutionLines(Settings s)
     {
