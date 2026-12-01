@@ -16,15 +16,34 @@ public interface ITemperatureSource
 /// <summary>
 /// GPU temperature sources. hashcat reports temperatures in its status (NVML for NVIDIA, ADL or sysfs
 /// for AMD, SMC on Intel Macs) but not on Apple Silicon, and not at all while it is stopped, so the
-/// guard also uses an external source when one exists: nvidia-smi (NVIDIA, no admin rights needed)
-/// or the Apple Silicon die sensors (IOKit HID, no admin rights needed).
+/// guard also uses external sources when they exist: the Apple Silicon die sensors (IOKit HID),
+/// nvidia-smi (NVIDIA) and on Windows the Intel GPU sensors (IGCL, else Level Zero), none of which
+/// need admin rights. Every detected source counts; the hottest GPU of all of them wins.
 /// </summary>
 public static class GpuTemperature
 {
-    private static readonly Lazy<ITemperatureSource?> _external = new(Detect);
+    private static readonly Lazy<CombinedTemperatureSource?> _external = new(Detect);
+    private static readonly List<string> _detectionLog = [];
 
-    /// <summary>The external source for this computer, or null when there is none.</summary>
-    public static ITemperatureSource? External => _external.Value;
+    /// <summary>Every external source of this computer combined, or null when there is none.</summary>
+    public static IGpuTelemetrySource? External => _external.Value;
+
+    /// <summary>The latest per-device readings of all external sources (nvidia-smi and Apple give temperature only).</summary>
+    public static IReadOnlyList<GpuReading> Readings() => External?.Read() ?? [];
+
+    /// <summary>One line per sensor attempt and its result, for the debug log and the benchmark report.</summary>
+    public static IReadOnlyList<string> DetectionLog
+    {
+        get { lock (_detectionLog) return _detectionLog.ToArray(); }
+    }
+
+    /// <summary>Adds a line to <see cref="DetectionLog"/> (bounded) and the debug log.</summary>
+    internal static void Note(string line)
+    {
+        lock (_detectionLog)
+            if (_detectionLog.Count < 500) _detectionLog.Add(line);
+        DebugLog.Info("GPU sensors: " + line);
+    }
 
     /// <summary>Hottest GPU temperature hashcat reported during this run of the app, -1 if none.</summary>
     public static int LastReported { get; private set; } = -1;
@@ -48,25 +67,57 @@ public static class GpuTemperature
         return t >= 0 ? t : LastReported;
     }
 
-    private static ITemperatureSource? Detect()
+    private static CombinedTemperatureSource? Detect()
+    {
+        var found = new List<ITemperatureSource>();
+        if (OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64)
+            TryAdd(found, "Apple chip sensors", () => new AppleSiliconSensors());
+        TryAdd(found, "nvidia-smi", () => NvidiaSmi.Locate() is { } smi ? new NvidiaTemperature(new NvidiaSmi(smi)) : null);
+        if (OperatingSystem.IsWindows())
+        {
+            // IGCL and Level Zero report the same Intel GPUs: the first that reads plausibly is used, never both.
+            var intel = TryIntel(new IgclApi()) ?? TryIntel(new LevelZeroApi());
+            if (intel is not null) found.Add(intel);
+        }
+        if (found.Count == 0)
+        {
+            Note("no external GPU temperature source");
+            return null;
+        }
+        var combined = new CombinedTemperatureSource(found);
+        Note($"using {combined.Name}");
+        return combined;
+    }
+
+    private static void TryAdd(List<ITemperatureSource> found, string name, Func<ITemperatureSource?> create)
     {
         try
         {
-            if (OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64)
-            {
-                var apple = new AppleSiliconSensors();
-                if (apple.ReadHottest() >= 0) return apple;
-            }
-            if (NvidiaSmi.Locate() is { } smi)
-            {
-                var nv = new NvidiaTemperature(new NvidiaSmi(smi));
-                if (nv.ReadHottest() >= 0) return nv;
-            }
+            var src = create();
+            if (src is null) { Note($"{name}: not installed"); return; }
+            int t = src.ReadHottest();
+            Note($"{name}: " + (t >= 0 ? $"{t} C" : "no reading"));
+            if (t >= 0) found.Add(src);
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or InvalidOperationException or System.ComponentModel.Win32Exception or IOException)
         {
-            DebugLog.Warn("GPU temperature source: " + ex.Message);
+            Note($"{name}: {ex.Message}");
         }
+    }
+
+    private static IntelGpuSource? TryIntel(IIntelApi api)
+    {
+        var src = IntelGpuSource.TryCreate(api);
+        if (src is null)
+        {
+            Note($"{api.Name}: not available");
+            return null;
+        }
+        var readings = src.Read();
+        int t = readings.Select(r => r.TemperatureC).DefaultIfEmpty(-1).Max();
+        Note($"{api.Name}: {readings.Count} device(s), " + (t >= 0 ? $"hottest {t} C" : "no plausible temperature"));
+        if (t >= 0) return src;
+        src.Dispose();
         return null;
     }
 }
