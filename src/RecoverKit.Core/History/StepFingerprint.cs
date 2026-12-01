@@ -21,12 +21,20 @@ public static class StepFingerprint
     public static bool Eligible(AttackSpec s) => s.Kind is AttackKind.Dictionary or AttackKind.Mask or AttackKind.BruteForce;
 
     /// <summary>
-    /// Lowercase hex SHA-256 of the candidate-defining fields. <paramref name="fileHash"/> maps a dictionary or rules file
-    /// to its content hash, or null when it cannot be read, which makes the result "". Plain paths are passed made absolute;
-    /// built-in and '*' names are passed as written, for the callback to resolve like AttackPlanner.ResolveDictionary.
-    /// Rules presets are hashed by name plus the engine version; only a custom rules file is hashed by content.
+    /// Lowercase hex SHA-256 of the candidate-defining fields, or "" (never matches) when a referenced file cannot be
+    /// resolved or read. Dictionaries and rules files are resolved like <see cref="AttackPlanner"/> does and hashed by content;
+    /// rules presets that use a rule file are hashed by that file's content, the others by name plus the engine version.
     /// </summary>
-    public static string Of(AttackSpec s, Func<string, string?> fileHash)
+    public static string Of(AttackSpec s, PlannerContext context, Func<string, string?> fileHash)
+    {
+        try { return Compute(s, context, fileHash); }
+        catch (Exception e) when (e is AttackPlanException or ArgumentException or IOException or NotSupportedException or UnauthorizedAccessException)
+        {
+            return "";
+        }
+    }
+
+    private static string Compute(AttackSpec s, PlannerContext context, Func<string, string?> fileHash)
     {
         if (!Eligible(s)) return "";
         var buffer = new MemoryStream();
@@ -56,14 +64,15 @@ public static class StepFingerprint
             foreach (var d in s.Dictionaries)
             {
                 if (string.IsNullOrWhiteSpace(d)) { w.WriteNullValue(); continue; }
-                string? h = fileHash(Resolve(d));
+                string? path = AttackPlanner.ResolveDictionary(d, context);
+                string? h = path is null ? null : fileHash(path);
                 if (h is null) return "";
                 w.WriteStringValue(h);
             }
             w.WriteEndArray();
-            if (s.Rules == RulesPreset.CustomFile)
+            if (s.Rules is RulesPreset.CustomFile or RulesPreset.Simple or RulesPreset.Advanced or RulesPreset.Complex)
             {
-                string? h = string.IsNullOrWhiteSpace(s.RulesFile) ? null : fileHash(Path.GetFullPath(s.RulesFile));
+                string? h = fileHash(AttackPlanner.ResolveRules(s, context));
                 if (h is null) return "";
                 w.WriteString("rulesFile", h);
             }
@@ -74,7 +83,4 @@ public static class StepFingerprint
         }
         return Convert.ToHexString(SHA256.HashData(buffer.ToArray())).ToLowerInvariant();
     }
-
-    private static string Resolve(string d) =>
-        d.StartsWith('*') || BuiltinDictionaries.IsBuiltin(d) ? d : Path.GetFullPath(d);
 }

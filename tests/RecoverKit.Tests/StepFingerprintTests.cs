@@ -9,14 +9,23 @@ public sealed class StepFingerprintTests
 {
     private static AttackSpec Mask() => new() { Kind = AttackKind.Mask, HashcatMask = "?l?l?d", MinLength = 1, MaxLength = 3 };
     private static AttackSpec Dict(string p1 = "/tmp/a.txt") => new() { Kind = AttackKind.Dictionary, Dictionaries = [p1, "/tmp/b.txt", null, null] };
+    private static readonly string RuleDir = MakeRuleDir();
+    private static readonly PlannerContext Ctx = new() { DataPath = RuleDir };
+    private static string MakeRuleDir()
+    {
+        string d = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "rk-fp-rules-" + Guid.NewGuid().ToString("N"))).FullName;
+        File.WriteAllText(Path.Combine(d, "best66.rule"), ":");
+        File.WriteAllText(Path.Combine(d, "r.rule"), ":");
+        return d;
+    }
     private static string? Hash(string p) => "h:" + System.IO.Path.GetFileName(p);
 
     [Fact]
     public void SameSpecGivesSameFingerprint()
     {
-        string a = StepFingerprint.Of(Mask(), Hash);
+        string a = StepFingerprint.Of(Mask(), Ctx, Hash);
         Assert.NotEmpty(a);
-        Assert.Equal(a, StepFingerprint.Of(Mask(), Hash));
+        Assert.Equal(a, StepFingerprint.Of(Mask(), Ctx, Hash));
     }
 
     [Fact]
@@ -25,7 +34,7 @@ public sealed class StepFingerprintTests
         var s = Mask();
         s.Label = "x";
         s.DictionaryKernel = new() { Pass = 2 };
-        Assert.Equal(StepFingerprint.Of(Mask(), Hash), StepFingerprint.Of(s, Hash));
+        Assert.Equal(StepFingerprint.Of(Mask(), Ctx, Hash), StepFingerprint.Of(s, Ctx, Hash));
     }
 
     public static IEnumerable<object[]> Changes()
@@ -47,7 +56,7 @@ public sealed class StepFingerprintTests
         Add(l, "HashcatMask", s => s.HashcatMask = "?d?d?d");
         Add(l, "Increment", s => s.Increment = !s.Increment);
         Add(l, "Rules", s => s.Rules = RulesPreset.Simple);
-        Add(l, "RulesFile", s => { s.Rules = RulesPreset.CustomFile; s.RulesFile = "/tmp/r.rule"; });
+        Add(l, "RulesFile", s => { s.Rules = RulesPreset.CustomFile; s.RulesFile = Path.Combine(RuleDir, "r.rule"); });
         Add(l, "Dictionaries1", s => s.Dictionaries[1] = "/tmp/c.txt");
         Add(l, "SkipShorterThan", s => s.SkipShorterThan = 4);
         Add(l, "SkipLongerThan", s => s.SkipLongerThan = 9);
@@ -58,29 +67,29 @@ public sealed class StepFingerprintTests
     public void EveryCandidateFieldChangesIt(string name, Action<AttackSpec> change)
     {
         var s = Dict();
-        string before = StepFingerprint.Of(s, Hash);
+        string before = StepFingerprint.Of(s, Ctx, Hash);
         change(s);
-        string after = StepFingerprint.Of(s, Hash);
+        string after = StepFingerprint.Of(s, Ctx, Hash);
         Assert.NotEmpty(after);
         Assert.True(before != after, name);
     }
 
     [Fact]
     public void DictionaryContentChangesIt() =>
-        Assert.NotEqual(StepFingerprint.Of(Dict(), _ => "a"), StepFingerprint.Of(Dict(), _ => "b"));
+        Assert.NotEqual(StepFingerprint.Of(Dict(), Ctx, _ => "a"), StepFingerprint.Of(Dict(), Ctx, _ => "b"));
 
     [Fact]
     public void DictionaryPathDoesNotMatter() =>
-        Assert.Equal(StepFingerprint.Of(Dict("/tmp/one.txt"), _ => "same"), StepFingerprint.Of(Dict("/var/two.txt"), _ => "same"));
+        Assert.Equal(StepFingerprint.Of(Dict("/tmp/one.txt"), Ctx, _ => "same"), StepFingerprint.Of(Dict("/var/two.txt"), Ctx, _ => "same"));
 
     [Fact]
     public void UnreadableFileGivesEmpty()
     {
-        Assert.Equal("", StepFingerprint.Of(Dict(), _ => null));
+        Assert.Equal("", StepFingerprint.Of(Dict(), Ctx, _ => null));
         var s = Dict();
         s.Rules = RulesPreset.CustomFile;
-        s.RulesFile = "/tmp/r.rule";
-        Assert.Equal("", StepFingerprint.Of(s, p => p.EndsWith(".rule") ? null : "h"));
+        s.RulesFile = Path.Combine(RuleDir, "r.rule");
+        Assert.Equal("", StepFingerprint.Of(s, Ctx, p => p.EndsWith(".rule") ? null : "h"));
     }
 
     [Fact]
@@ -92,4 +101,47 @@ public sealed class StepFingerprintTests
         Assert.True(StepFingerprint.Eligible(Mask()));
         Assert.True(StepFingerprint.Eligible(new AttackSpec { Kind = AttackKind.BruteForce }));
     }
+
+    [Fact]
+    public void StarNameAndFullPathGiveTheSameFingerprint()
+    {
+        string dir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "rk-fp-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            string f = Path.Combine(dir, "words.txt");
+            File.WriteAllText(f, "x");
+            var ctx = new PlannerContext { DataPath = dir };
+            var byName = Dict("*words");
+            var byPath = Dict(f);
+            byName.Dictionaries[1] = byPath.Dictionaries[1] = f;
+            string a = StepFingerprint.Of(byName, ctx, p => "h:" + Path.GetFileName(p));
+            Assert.NotEmpty(a);
+            Assert.Equal(a, StepFingerprint.Of(byPath, ctx, p => "h:" + Path.GetFileName(p)));
+            Assert.Equal("", StepFingerprint.Of(Dict("*nothere"), ctx, Hash));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void PresetRuleFileContentChangesIt()
+    {
+        string dir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "rk-fp-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "best66.rule"), "x");
+            var ctx = new PlannerContext { DataPath = dir };
+            var s = Dict();
+            s.Rules = RulesPreset.Simple;
+            string a = StepFingerprint.Of(s, ctx, p => p.EndsWith(".rule") ? "r1" : "d");
+            string b = StepFingerprint.Of(s, ctx, p => p.EndsWith(".rule") ? "r2" : "d");
+            Assert.NotEmpty(a);
+            Assert.NotEqual(a, b);
+            Assert.Equal("", StepFingerprint.Of(s, new PlannerContext(), Hash));   // rule file not found
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void InvalidPathGivesEmpty() =>
+        Assert.Equal("", StepFingerprint.Of(Dict("bad\0path"), Ctx, Hash));
 }
