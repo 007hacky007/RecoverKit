@@ -125,4 +125,48 @@ public sealed class FolderPlanTests
         Assert.False(FolderPlan.SameSteps(split, [Mask]));
         Assert.False(FolderPlan.SameSteps(split, [Dictionary, Mask]));
     }
+    private static AttackSpec Brute => new() { Kind = AttackKind.BruteForce, Digits = true, MinLength = 1, MaxLength = 4 };
+
+    [Fact]
+    public void CanResumeOnAnExactMatch()
+    {
+        List<AttackSpec> full = [Known(2), Dictionary, Mask, Brute];
+        Assert.True(FolderPlan.CanResume([Known(3), Dictionary, Mask, Brute], full, [full[1]]));
+    }
+
+    [Fact]
+    public void CanResumeWhenTheSavedRunLacksSkippedSteps()
+    {
+        List<AttackSpec> full = [Known(2), Dictionary, Mask, Brute];
+        // The dictionary failed before the interrupted run started; that run then finished the mask before it was stopped.
+        Assert.True(FolderPlan.CanResume([Known(2), Mask, Brute], full, [full[0], full[1], full[2]]));
+        Assert.True(FolderPlan.CanResume([Mask, Brute], full, [full[1]]));
+    }
+
+    [Fact]
+    public void CannotResumeWhenTheSavedRunLacksAStepThatWasNotSkipped()
+    {
+        List<AttackSpec> full = [Known(2), Dictionary, Mask, Brute];
+        Assert.False(FolderPlan.CanResume([Known(2), Brute], full, [full[1]]));
+        Assert.False(FolderPlan.CanResume([Dictionary, Mask], full, [full[1], full[2]]));
+    }
+
+    [Fact]
+    public void CannotResumeAReorderedRun()
+    {
+        List<AttackSpec> full = [Dictionary, Mask, Brute];
+        Assert.False(FolderPlan.CanResume([Brute, Mask], full, [full[0]]));
+        Assert.False(FolderPlan.CanResume([Mask, Dictionary, Brute], full, [full[0], full[1]]));
+    }
+
+    [Fact]
+    public void CanResumeWithoutSkippedStepsNeedsTheSameSteps()
+    {
+        List<AttackSpec> full = [Known(2), Dictionary, Mask];
+        Assert.True(FolderPlan.CanResume([Known(4), Dictionary, Mask], full, []));
+        Assert.False(FolderPlan.CanResume([Mask], full, []));
+        Assert.False(FolderPlan.CanResume([Dictionary, Mask, Brute], full, []));
+        // Skipped steps are matched by reference: an equal step that is not the skipped instance does not count.
+        Assert.False(FolderPlan.CanResume([Mask], full, [Dictionary]));
+    }
 }

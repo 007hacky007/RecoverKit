@@ -1175,6 +1175,7 @@ public sealed partial class MainWindow : Window
             try { plan = await CheckRepeatsAsync(target, steps, w.RepeatFailed); }
             finally { _busyDialog = false; }
             if (_closeConfirmed || _current?.Target != target) return;
+            if (plan is not null) LogRepeatPlan(plan, steps.Count);
             if (plan is { AllSkipped: true })
             {
                 Log(LogKind.Warning, HistoryText.AllTriedLine);
@@ -1185,8 +1186,8 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>
-    /// The repeat check of a new run: drops the steps that already ran to the end on the file without a find, logging
-    /// each one and the file's other failed attacks. Null when it does not apply (history off or repeating asked for).
+    /// The repeat check: which of <paramref name="steps"/> already ran to the end on the file without a find. Null when it
+    /// does not apply (history off or repeating asked for). <see cref="LogRepeatPlan"/> shows the result.
     /// </summary>
     private async Task<RepeatPlan?> CheckRepeatsAsync(HashTarget target, IReadOnlyList<AttackSpec> steps, bool repeatFailed)
     {
@@ -1197,12 +1198,16 @@ public sealed partial class MainWindow : Window
         // Fingerprints hash dictionary contents (cached after the first time), so this can take a while.
         var work = Task.Run(() => RepeatCheck.Apply(steps, key, _history, context, repeatFailed: false));
         if (await Task.WhenAny(work, Task.Delay(TimeSpan.FromSeconds(1))) != work) Log(LogKind.Info, "Checking earlier attacks...");
-        var plan = await work;
+        return await work;
+    }
+
+    /// <summary>Logs each skipped step and the file's other failed attacks.</summary>
+    private void LogRepeatPlan(RepeatPlan plan, int stepCount)
+    {
         foreach (var (step, earlier) in plan.Skipped) Log(LogKind.Info, HistoryText.SkippedLine(step, earlier));
         if (HistoryText.OtherAttacksLine(plan.OtherFailures) is { Length: > 0 } others) Log(LogKind.Info, others);
         if (plan.Skipped.Count > 0)
-            DebugLog.Info($"Repeat check: {plan.Skipped.Count} of {steps.Count} step(s) already failed on this file and are skipped");
-        return plan;
+            DebugLog.Info($"Repeat check: {plan.Skipped.Count} of {stepCount} step(s) already failed on this file and are skipped");
     }
 
     private List<Scenario> LoadScenarios()

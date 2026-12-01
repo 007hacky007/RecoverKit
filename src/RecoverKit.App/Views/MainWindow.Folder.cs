@@ -264,11 +264,16 @@ public sealed partial class MainWindow
                     SaveFolderQueue(queue);
                     continue;
                 }
+                var plan = await CheckRepeatsAsync(target, steps, queue.RepeatFailed);
+                if (_folderStop || _closeConfirmed) { stopped = true; break; }
                 var saved = SessionState.Load(_settings, target);
-                bool resume = saved is not null && FolderPlan.SameSteps(saved.Steps, steps);
-                if (!resume && await CheckRepeatsAsync(target, steps, queue.RepeatFailed) is { } plan)
+                // An interrupted attack continues when it ran the folder's steps, possibly without some the repeat check
+                // skips (steps that failed before it started, or that it finished itself before it was stopped).
+                bool resume = saved is not null && FolderPlan.CanResume(saved.Steps, steps, plan?.Skipped.Select(x => x.Step).ToList() ?? []);
+                if (saved is not null && !resume) Log(LogKind.Info, "An interrupted attack of this file used other steps; starting the folder's steps.");
+                if (!resume && plan is not null)
                 {
-                    if (_folderStop || _closeConfirmed) { stopped = true; break; }
+                    LogRepeatPlan(plan, steps.Count);
                     if (plan.AllSkipped)
                     {
                         Log(LogKind.Warning, HistoryText.AllTriedLine);
@@ -281,10 +286,7 @@ public sealed partial class MainWindow
                         continue;
                     }
                     steps = plan.Kept.ToList();
-                    // An interrupted attack of the file that ran without the skipped steps continues.
-                    resume = saved is not null && FolderPlan.SameSteps(saved.Steps, steps);
                 }
-                if (saved is not null && !resume) Log(LogKind.Info, "An interrupted attack of this file used other steps; starting the folder's steps.");
                 SessionResult result;
                 try { result = await RunAsync(resume ? saved!.Steps : steps, resume ? saved : null, FolderBadge(queue, target, scenarios), unattended: true); }
                 catch (OperationCanceledException) when (_folderStop || _closeConfirmed)

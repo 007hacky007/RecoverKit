@@ -41,8 +41,32 @@ public static class FolderPlan
     public static bool SameSteps(IReadOnlyList<AttackSpec> a, IReadOnlyList<AttackSpec> b)
         => Compared(a).SequenceEqual(Compared(b), StringComparer.Ordinal);
 
+    /// <summary>
+    /// True when an interrupted session of the file (<paramref name="saved"/>) can continue: its steps, compared like
+    /// <see cref="SameSteps"/>, are <paramref name="full"/> (the folder's steps for the file) in the same order with some of
+    /// <paramref name="skipped"/> left out. Skipped steps are the repeat check's (instances of <paramref name="full"/>),
+    /// proven to have run to the end without a find; a missing step that is not one of them means starting fresh.
+    /// </summary>
+    public static bool CanResume(IReadOnlyList<AttackSpec> saved, IReadOnlyList<AttackSpec> full, IReadOnlyCollection<AttackSpec> skipped)
+    {
+        var skip = new HashSet<AttackSpec>(skipped, ReferenceEqualityComparer.Instance);
+        var a = Compared(saved).ToList();
+        var b = full.Where(Counted).Select(s => (Text: s.Describe(), Optional: skip.Contains(s))).ToList();
+        // can[i, j]: saved from i on matches full from j on.
+        var can = new bool[a.Count + 1, b.Count + 1];
+        can[a.Count, b.Count] = true;
+        for (int j = b.Count - 1; j >= 0; j--) can[a.Count, j] = b[j].Optional && can[a.Count, j + 1];
+        for (int i = a.Count - 1; i >= 0; i--)
+            for (int j = b.Count - 1; j >= 0; j--)
+                can[i, j] = string.Equals(a[i], b[j].Text, StringComparison.Ordinal) && can[i + 1, j + 1]
+                            || b[j].Optional && can[i, j + 1];
+        return can[0, 0];
+    }
+
+    private static bool Counted(AttackSpec s) => s.Label is null && !PlannerAdded(s);
+
     private static IEnumerable<string> Compared(IEnumerable<AttackSpec> steps)
-        => steps.Where(s => s.Label is null && !PlannerAdded(s)).Select(s => s.Describe());
+        => steps.Where(Counted).Select(s => s.Describe());
 
     /// <summary>A pass DictionaryKernelPlanner appended after the first pass of the step it came from.</summary>
     private static bool PlannerAdded(AttackSpec s) => s.DictionaryKernel is { Pass: 2 } or { RuleExpanded: true };

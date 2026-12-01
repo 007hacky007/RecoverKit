@@ -37,10 +37,22 @@ public sealed class WizardWindow : Window
     public bool Rar3ValidateAllBlocks { get; private set; } = true;
 
     /// <summary>Ticked: run attacks that already ran to the end on this file without a find again, instead of skipping them.</summary>
-    public bool RepeatFailed => _repeat.IsVisible && _repeat.IsChecked == true;
+    public bool RepeatFailed => _offerRepeat && _repeat.IsChecked == true;
 
-    /// <summary>Shows the "Repeat attacks that already failed" box (a single-file run with the history kept).</summary>
-    public bool OfferRepeat { init => _repeat.IsVisible = value && Mode == WizardMode.Recover && _settings.KeepHistory; }
+    /// <summary>
+    /// Offers the "Repeat attacks that already failed" box (a single-file run with the history kept), shown on the pages
+    /// that choose the attack.
+    /// </summary>
+    public bool OfferRepeat
+    {
+        init
+        {
+            _offerRepeat = value && Mode == WizardMode.Recover && _settings.KeepHistory;
+            _repeat.IsVisible = _offerRepeat && _currentFactory?.Method.Name != nameof(FileInfoPage);
+        }
+    }
+
+    private bool _offerRepeat;
 
     // Remember the last configuration during the application's lifetime.
     private static AttackSpec _lastBrute = new() { Kind = AttackKind.BruteForce, Smalls = true, Digits = true, MinLength = 1, MaxLength = 6 };
@@ -164,6 +176,7 @@ public sealed class WizardWindow : Window
         _attackCards = null;
         _host.Content = factory();
         _back.IsVisible = _history.Count > 0;
+        _repeat.IsVisible = _offerRepeat && factory.Method.Name != nameof(FileInfoPage);
         UpdateTrail(_atFirstPage ? 0 : factory.Method.Name == nameof(AttackTypePage) ? 1 : 2);
         if (_attackCards?.Selected is { } card) card.Focus();
         else _next.Focus();
