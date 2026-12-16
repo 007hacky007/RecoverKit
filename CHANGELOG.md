@@ -3,6 +3,29 @@
 All notable changes to RecoverKit. Downloads are on the
 [releases page](https://github.com/007hacky007/RecoverKit/releases).
 
+## [1.12.0] - 2026-12-16
+
+### Added
+- Candidate preview in the attack wizard and live view: see a sampled candidate rotating live during
+  an attack, or click "Preview..." to inspect the first 1,000 combinations or a sample spread across
+  the full keyspace (works for brute-force, masks, and dictionaries with or without rules).
+- "Open Folder" button directly in the top toolbar next to "Open".
+- Copy button and selectable text for recovered passwords in the Folder Results window.
+- Folder mode: automatically batches compatible same-mode archive hashes into a single multi-hash
+  attack pass (up to 64 files per batch) when password caching is enabled.
+- Caching for folder scan results and wordlist directory listings across restarts, re-using
+  unchanged files verified by size and modification time.
+
+### Fixed
+- WinZip AES (`$zip2$`, mode 13600) extraction on large entries no longer triggers hashcat's
+  `Separator unmatched ... expected '*'` error; oversized entries pass an empty body to hashcat and
+  are verified against the full HMAC on the CPU.
+- Clicking the "Show history" inline link when opening a previously tried file now opens the history
+  dialog instead of being swallowed by the surrounding selectable text block.
+- Folder scanning deduplicates multi-part/split archives (`.7z.001`/`.002`, `.zip.001`/`.002`,
+  `.z01`/`.zip`, `.part1.rar`/`.part2.rar`, `.r00`/`.rar`) so secondary parts are not queued and
+  attacked separately.
+
 ## [1.11.0] - 2026-12-01
 
 **Intel Arc users:** RecoverKit now reads the GPU temperature of Intel Arc cards on Windows, so the
@@ -469,6 +492,7 @@ First release, for Windows.
 - Guaranteed 40-bit key search for Office 97-2003 and early PDF files.
 - Benchmark with an HTML report, word list and Wi-Fi table generators, and update checks on request.
 
+[1.12.0]: https://github.com/007hacky007/RecoverKit/releases/tag/v1.12.0
 [1.11.0]: https://github.com/007hacky007/RecoverKit/releases/tag/v1.11.0
 [1.10.0]: https://github.com/007hacky007/RecoverKit/releases/tag/v1.10.0
 [1.9.1]: https://github.com/007hacky007/RecoverKit/releases/tag/v1.9.1
