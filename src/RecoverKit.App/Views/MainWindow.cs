@@ -46,7 +46,7 @@ public sealed partial class MainWindow : Window
     private Border _band = null!;
     private readonly TextBlock _statusLeft = new() { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly TextBlock _statusRight = new() { VerticalAlignment = VerticalAlignment.Center };
-    private Button _tbStart = null!, _tbStop = null!;
+    private Button _tbOpen = null!, _tbOpenFolder = null!, _tbStart = null!, _tbStop = null!, _tbUpdate = null!;
     // Device pill on the right of the toolbar.
     private readonly Ellipse _pillDot = new() { Width = 7, Height = 7, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _pillText = new() { FontSize = 11, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
@@ -76,7 +76,6 @@ public sealed partial class MainWindow : Window
     private CancellationTokenSource? _cts;
     private DateTime _stepStarted;
     private BigInteger _stepKeyspace;
-    private Button _tbUpdate = null!;
     private ReleaseInfo? _availableUpdate;   // a newer release found by a check; shows the toolbar's Update button
     private bool _busyDialog;      // a modal flow (wizard, preferences, ...) is open
     private bool _closeConfirmed;
@@ -279,6 +278,8 @@ public sealed partial class MainWindow : Window
             return b;
         }
         Control Sep() => new Rectangle { Width = 1, Height = 30, Fill = Palette.LineBrush, Margin = new Thickness(6, 0), VerticalAlignment = VerticalAlignment.Center };
+        _tbOpen = B(Icons.Open(), "Open", $"Open file ({Platform.Shortcut("O")})", OpenDialog);
+        _tbOpenFolder = B(Icons.Folder(), "Open Folder", "Open a folder of files", OpenFolderDialog);
         _tbStart = B(Icons.Start(), "Start", $"Start ({(Platform.IsMac ? "Cmd+R" : "F5")})", StartWizard);
         _tbStop = B(Icons.Stop(), "Stop", $"Stop ({(Platform.IsMac ? "Cmd+." : "Shift+F5")})", StopAttack);
         var left = new StackPanel
@@ -286,7 +287,7 @@ public sealed partial class MainWindow : Window
             Orientation = Orientation.Horizontal, Spacing = 2,
             Children =
             {
-                B(Icons.Open(), "Open", $"Open file ({Platform.Shortcut("O")})", OpenDialog), Sep(),
+                _tbOpen, _tbOpenFolder, Sep(),
                 _tbStart, _tbStop, Sep(),
                 B(Icons.Bench(), "Benchmark", "Measure the recovery speed of each format on this computer", () => _ = ShowBenchmarkAsync()),
                 B(Icons.Gear(), "Settings", Platform.IsMac ? "Settings (Cmd+,)" : "Preferences", () => ShowPreferences(0)),
@@ -503,9 +504,21 @@ public sealed partial class MainWindow : Window
 
     private static InlineUIContainer LinkInline(string text, Action click)
     {
-        var t = new TextBlock { Text = text, Foreground = Palette.LinkBrush, TextDecorations = TextDecorations.Underline, Cursor = new Cursor(StandardCursorType.Hand) };
-        t.PointerReleased += (_, e) => { if (e.InitialPressMouseButton == MouseButton.Left) click(); };
-        return new InlineUIContainer(t) { BaselineAlignment = BaselineAlignment.TextBottom };
+        var label = new TextBlock { Text = text, Foreground = Palette.LinkBrush, TextDecorations = TextDecorations.Underline };
+        var b = new Button
+        {
+            Content = label,
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(0),
+            MinWidth = 0,
+            MinHeight = 0,
+            Cursor = new Cursor(StandardCursorType.Hand),
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Focusable = false,
+        };
+        b.Click += (_, _) => click();
+        return new InlineUIContainer(b) { BaselineAlignment = BaselineAlignment.TextBottom };
     }
 
     /// <summary>Appends a clickable link with friendly text.</summary>
@@ -1542,6 +1555,7 @@ public sealed partial class MainWindow : Window
     private void SetRunning(bool running)
     {
         bool canStart = !running && _current?.Target is not null && _hashcat is not null;
+        _tbOpen.IsEnabled = _tbOpenFolder.IsEnabled = !running;
         _tbStart.IsEnabled = _miStart.IsEnabled = canStart;
         _tbStop.IsEnabled = _miStop.IsEnabled = running;
         _tbStart.Classes.Set("accent", canStart);

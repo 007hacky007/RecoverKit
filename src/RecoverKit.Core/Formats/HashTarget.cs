@@ -20,6 +20,14 @@ public sealed class HashTarget
     /// <summary>Content of the hash file handed to hashcat (one hash per line).</summary>
     public required string HashLines { get; init; }
 
+    /// <summary>
+    /// Full hash line for the built-in CPU engine when <see cref="HashLines"/> is bounded for hashcat
+    /// (for example, a large WinZip AES entry whose body is omitted from hashcat's token).
+    /// </summary>
+    public string? FullHashLines { get; init; }
+
+    internal string CpuHashLines => FullHashLines ?? HashLines;
+
     public SpeedClass Speed { get; init; } = SpeedClass.Medium;
 
     /// <summary>Maximum password length the hashcat kernel accepts, when known.</summary>

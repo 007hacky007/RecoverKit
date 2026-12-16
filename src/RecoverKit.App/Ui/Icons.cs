@@ -12,6 +12,7 @@ namespace RecoverKit.App.Ui;
 internal static class Icons
 {
     public const string OpenData = "M3,7 H9 L11,9 H21 V18 A2,2 0 0 1 19,20 H5 A2,2 0 0 1 3,18 Z M12,17 V12 M9.5,14.5 L12,12 L14.5,14.5";
+    public const string FolderData = "M3,7 H9 L11,9 H21 V18 A2,2 0 0 1 19,20 H5 A2,2 0 0 1 3,18 Z M3,11 H21";
     public const string StartData = "M8,5.5 V18.5 L18,12 Z";
     public const string StopData = "M8.5,6.5 H15.5 A2,2 0 0 1 17.5,8.5 V15.5 A2,2 0 0 1 15.5,17.5 H8.5 A2,2 0 0 1 6.5,15.5 V8.5 A2,2 0 0 1 8.5,6.5 Z";
     public const string BenchData = "M4,19 V9 M9,19 V5 M14,19 V12 M19,19 V8";
@@ -39,6 +40,7 @@ internal static class Icons
     }
 
     public static LineIcon Open(double size = 20) => new(OpenData, size);
+    public static LineIcon Folder(double size = 20) => new(FolderData, size);
     public static LineIcon Start(double size = 20) => new(StartData, size);
     public static LineIcon Stop(double size = 20) => new(StopData, size);
     public static LineIcon Bench(double size = 20) => new(BenchData, size);

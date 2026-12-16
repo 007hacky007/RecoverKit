@@ -520,7 +520,7 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
                     || resumeDictionary
                     || runSettings.Strategy == DeviceStrategy.CpuOnly || Devices is not null && HashcatRunner.ActiveGpus(runSettings, Devices).Count == 0
                     || !checkBytes && (zipKernelsMissing = !HashcatKernels.EnsureFor(tool, mode, attackMode)));
-                var nativePlan = Native.NativeRunner.Plan(mode, target.HashLines, attack, runSettings, Devices,
+                var nativePlan = Native.NativeRunner.Plan(mode, target.CpuHashLines, attack, runSettings, Devices,
                     ignoreGpu: partialCpu, credentials: target.VolumeCredentials, partial: target.ZipPartial);
                 bool cpuDictionary = partialCpu && runSettings.UseNativeCpuEngine
                     && string.IsNullOrWhiteSpace(runSettings.ExtraArguments) && Native.ZipDictionaryRunner.CanRun(attack);
@@ -549,7 +549,7 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
                     && Native.DictionaryAttack.Parse(attack.Args) is not null
                     && File.Exists(Native.HybridRunner.RestoreFile(runSettings.SessionsDir, resume.HashcatSession));
                 var hybridPlan = nativePlan is null && !cpuDictionary && pmkTable is null
-                    ? Native.HybridRunner.Plan(mode, target.HashLines, attack, runSettings, Devices, target.VolumeCredentials, target.ZipPartial, resumeHybridDictionary) : null;
+                    ? Native.HybridRunner.Plan(mode, target.CpuHashLines, attack, runSettings, Devices, target.VolumeCredentials, target.ZipPartial, resumeHybridDictionary) : null;
                 // A planned optimized wordlist pass keeps hashcat on its own: the optimized kernel numbers
                 // words differently, so the CPU engine cannot share the range.
                 if (hybridPlan?.Dictionary is not null && spec.DictionaryKernel is { Optimized: true }) hybridPlan = null;
@@ -561,7 +561,7 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
                 bool restartHybridDictionary = resumeHybridDictionary && hybridPlan is null;
                 if (restartHybridDictionary) Cleanup(resume!.HashcatSession);
                 if (nativePlan is null && hybridPlan is null && runSettings.HybridCpuGpu && Native.HybridRunner.CpuAddsTooLittle(runSettings, Devices, mode)
-                    && Native.NativeRunner.Plan(mode, target.HashLines, attack, runSettings, Devices, ignoreGpu: true,
+                    && Native.NativeRunner.Plan(mode, target.CpuHashLines, attack, runSettings, Devices, ignoreGpu: true,
                         credentials: target.VolumeCredentials, partial: target.ZipPartial) is not null)
                     Log?.Invoke(LogKind.Info, $"The CPU added less than a quarter of the GPU's speed in the last hybrid attack on this format, " +
                                               "and on an integrated GPU it slows the GPU down: hashcat runs alone.");
@@ -637,19 +637,19 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
                 var result = cpuDictionary
                     ? await new Native.ZipDictionaryRunner { Status = s => Status?.Invoke(s) }.RunAsync(target, request, ct)
                     : nativePlan is { } np
-                        ? await native.RunAsync(np.Kernel, np.Space, target.HashLines, request, ct)
+                        ? await native.RunAsync(np.Kernel, np.Space, target.CpuHashLines, request, ct)
                         : hybridPlan is { } hp
-                            ? await hybrid.RunAsync(hp, target.HashLines, request, tool, ct)
+                            ? await hybrid.RunAsync(hp, target.CpuHashLines, request, tool, ct)
                             : await runner.RunAsync(request, ct);
 
                 // hashcat refuses some modes on Apple GPUs (e.g. PKZIP 17200 family): run the built-in CPU engine instead.
                 if (nativePlan is null && hybridPlan is null && result.Outcome == RunOutcome.Error && HashcatRunner.IsGpuRefusal(result.Error, mode)
-                    && Native.NativeRunner.Plan(mode, target.HashLines, attack, runSettings, Devices, ignoreGpu: true,
+                    && Native.NativeRunner.Plan(mode, target.CpuHashLines, attack, runSettings, Devices, ignoreGpu: true,
                         credentials: target.VolumeCredentials, partial: target.ZipPartial) is { } fallback)
                 {
                     Log?.Invoke(LogKind.Warning, $"hashcat cannot run hash mode {mode} on this GPU; using the built-in CPU engine instead.");
                     request = request with { Restore = false };
-                    result = await native.RunAsync(fallback.Kernel, fallback.Space, target.HashLines, request, ct);
+                    result = await native.RunAsync(fallback.Kernel, fallback.Space, target.CpuHashLines, request, ct);
                 }
                 else if (result.Outcome == RunOutcome.Error && HashcatRunner.IsGpuRefusal(result.Error, mode)
                     && target.ZipPartial is not null && settings.UseNativeCpuEngine

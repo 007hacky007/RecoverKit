@@ -28,6 +28,8 @@ public sealed partial class MainWindow
     private readonly TextBlock _thermalText = new() { TextWrapping = TextWrapping.Wrap, FontWeight = FontWeight.SemiBold, FontSize = 12.5 };
     private readonly Border _ticker = new() { CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 8), BorderThickness = new Thickness(1) };
     private readonly TextBlock _tickerText = new() { FontFamily = Ui.Styles.Mono, FontSize = 13, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Text = "-" };
+    private readonly TextBlock _tickerSample = new() { FontFamily = Ui.Styles.Mono, FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, IsVisible = false };
+    private Button _tickerPreview = null!;
     private readonly Sparkline _spark = new();
     private readonly TextBlock _sparkSpeed = new() { FontSize = 11, FontFeatures = Ui.Styles.TabularDigits };
     private Grid _live = null!;
@@ -44,6 +46,10 @@ public sealed partial class MainWindow
     private DateTime _attackStarted;
     private DispatcherTimer? _uiTimer;
     private CancellationTokenSource? _sensorPoll;
+    private CancellationTokenSource? _sampleCts;
+    private IReadOnlyList<string> _liveSamples = [];
+    private int _liveSampleIndex;
+    private DateTime _lastSampleRotate;
     private volatile IReadOnlyList<GpuReading> _polled = [];
     private volatile HashcatStatus? _latest;
     private HashcatStatus? _applied;
@@ -66,14 +72,22 @@ public sealed partial class MainWindow
         _thermalBanner.Child = _thermalText;
 
         var tickerLabel = new TextBlock { Text = "TRYING", FontSize = 10.5, LetterSpacing = 0.7, Foreground = Palette.DimBrush, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
-        var tickerRow = new DockPanel();
+        _tickerSample.Foreground = Palette.DimBrush;
+        _tickerPreview = L.Button("Preview...", OpenLivePreview, 78);
+        _tickerPreview.Padding = new Thickness(8, 2);
+        _tickerPreview.FontSize = 11;
+        _tickerPreview.VerticalAlignment = VerticalAlignment.Center;
+        _tickerPreview.Margin = new Thickness(8, 0, 0, 0);
+        var tickerTop = new DockPanel();
         DockPanel.SetDock(tickerLabel, Dock.Left);
-        tickerRow.Children.Add(tickerLabel);
-        tickerRow.Children.Add(_tickerText);
-        _ticker.Child = tickerRow;
+        DockPanel.SetDock(_tickerPreview, Dock.Right);
+        tickerTop.Children.Add(tickerLabel);
+        tickerTop.Children.Add(_tickerPreview);
+        tickerTop.Children.Add(_tickerText);
+        _ticker.Child = L.Column(3, tickerTop, _tickerSample);
         _ticker.Background = Palette.InsetBrush;
         _ticker.BorderBrush = Palette.LineBrush;
-        ToolTip.SetTip(_ticker, "The mask or wordlist hashcat is working on, as its status reports it");
+        ToolTip.SetTip(_ticker, "The mask or wordlist hashcat is working on, plus sampled combinations");
 
         var sparkHead = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
         _sparkSpeed.Foreground = Palette.DimBrush;
@@ -145,6 +159,7 @@ public sealed partial class MainWindow
     {
         StopUiTimer();
         StopSensorPoll();
+        StopSamplePreview();
         _liveActive = false;
         _live.IsVisible = _foundCard.IsVisible = _detailsToggle.IsVisible = false;
         _infoScroll.IsVisible = true;
@@ -178,6 +193,8 @@ public sealed partial class MainWindow
         _liveDevices.Text = "Waiting for the running devices...";
         _spark.Clear();
         _lastSample = DateTime.MinValue;
+        _lastSampleRotate = DateTime.MinValue;
+        StopSamplePreview();
         BuildChips();
         SetDetails(false);
         if (badge is not null) _fileCard.SetBadge(badge, FileCard.BadgeKind.Accent);
@@ -254,6 +271,13 @@ public sealed partial class MainWindow
             _lastSample = DateTime.UtcNow;
             _spark.Add(_thermal?.State == ThermalState.Paused ? 0 : a.TotalSpeed);
         }
+        if (_liveSamples.Count > 0 && DateTime.UtcNow - _lastSampleRotate >= TimeSpan.FromMilliseconds(1400))
+        {
+            _lastSampleRotate = DateTime.UtcNow;
+            _liveSampleIndex = (_liveSampleIndex + 1) % _liveSamples.Count;
+            _tickerSample.Text = "e.g. " + _liveSamples[_liveSampleIndex];
+            _tickerSample.IsVisible = true;
+        }
     }
 
     private void OnStepStarted(int index, int count, string description)
@@ -269,6 +293,61 @@ public sealed partial class MainWindow
         _tickerText.Text = "starting...";
         _liveDevices.Text = "Waiting for the running devices...";
         BuildChips();
+        StartSamplePreview(index);
+    }
+
+    private void StopSamplePreview()
+    {
+        _sampleCts?.Cancel();
+        _sampleCts?.Dispose();
+        _sampleCts = null;
+        _liveSamples = [];
+        _liveSampleIndex = 0;
+        _tickerSample.Text = "";
+        _tickerSample.IsVisible = false;
+    }
+
+    private void StartSamplePreview(int index)
+    {
+        StopSamplePreview();
+        if (index < 0 || index >= _liveSteps.Count || _current?.Target is not { } target) return;
+        var spec = _liveSteps[index];
+        if (spec.Kind is AttackKind.KeySearch or AttackKind.StayZip) return;
+        var cts = _sampleCts = new CancellationTokenSource();
+        var ct = cts.Token;
+        var ctx = new PlannerContext { DataPath = _settings.DataPath, HashcatDir = _hashcat?.Directory, DefaultDictionary = _settings.DefaultDictionary };
+        var tool = _hashcat;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var samples = await CandidatePreview.SampledAsync(spec, target, ctx, tool, count: 200, ct);
+                if (ct.IsCancellationRequested || samples.Count == 0) return;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (ct.IsCancellationRequested) return;
+                    _liveSamples = samples;
+                    _liveSampleIndex = 0;
+                    _lastSampleRotate = DateTime.UtcNow;
+                    _tickerSample.Text = "e.g. " + samples[0];
+                    _tickerSample.IsVisible = true;
+                });
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                DebugLog.Info("Live sample preview skipped: " + ex.Message);
+            }
+        }, ct);
+    }
+
+    private void OpenLivePreview()
+    {
+        if (_stepIndex < 0 || _stepIndex >= _liveSteps.Count || _current?.Target is not { } target) return;
+        var spec = _liveSteps[_stepIndex];
+        if (spec.Kind is AttackKind.KeySearch or AttackKind.StayZip) return;
+        var ctx = new PlannerContext { DataPath = _settings.DataPath, HashcatDir = _hashcat?.Directory, DefaultDictionary = _settings.DefaultDictionary };
+        new CandidatePreviewWindow(spec, target, ctx, _hashcat, startSampled: true).Show(this);
     }
 
     private void UpdateLive(HashcatStatus s)

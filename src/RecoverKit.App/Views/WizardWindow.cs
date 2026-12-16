@@ -721,25 +721,43 @@ public sealed class WizardWindow : Window
 
     // ------------------------------------------------------------------ estimates
 
-    private sealed record Estimate(TextBlock Count, TextBlock Time, TextBox Speed);
+    private sealed record Estimate(TextBlock Count, TextBlock Time, TextBox Speed, Button Preview);
 
     private Estimate EstimateRow(Grid t, int row)
     {
         var count = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
         var time = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
+        var preview = L.Button("Preview...", () => { }, 84);
+        preview.Padding = new Thickness(8, 3);
+        preview.FontSize = 11.5;
+        preview.HorizontalAlignment = HorizontalAlignment.Right;
         var speed = new TextBox { Text = (_target.SevenZipCpu is { } cpu
             ? new RecoverKit.Core.Native.Kernels.SevenZipKernel(cpu).SpeedHint * (_settings.MaxCpuThreads > 0 ? Math.Min(_settings.MaxCpuThreads, Environment.ProcessorCount) : Environment.ProcessorCount)
             : _target.Rar3File is { } rar3 ? rar3.Method == 0x30 ? 1700 : 3000
             : RecoverKit.Core.Diagnostics.ProfileSettings.EstimatedSpeed(_settings, _devices, _target.Modes[0])).ToString("F0"), TextAlignment = TextAlignment.Right, MinWidth = 80 };
         t.Put(Lb("Passwords to process:"), row, 0);
-        t.Put(count, row, 1, 3);
+        t.Put(count, row, 1, 2);
+        t.Put(preview, row, 3);
         t.Put(Lb("Estimated time:"), row + 1, 0);
         t.Put(time, row + 1, 1);
         var at = L.Text("@ speed:");
         at.HorizontalAlignment = HorizontalAlignment.Right;
         t.Put(at, row + 1, 2);
         t.Put(speed, row + 1, 3);
-        return new Estimate(count, time, speed);
+        return new Estimate(count, time, speed, preview);
+    }
+
+    private async Task PreviewStepAsync(AttackSpec spec)
+    {
+        try
+        {
+            var w = new CandidatePreviewWindow(spec, _target, _ctx, _tool);
+            await w.ShowDialog(this);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            await Msg.Warn(this, "Could not preview combinations: " + ex.Message);
+        }
     }
 
     private static void ShowEstimate(Estimate e, BigInteger ks, string? error)
@@ -797,6 +815,7 @@ public sealed class WizardWindow : Window
             ShowEstimate(est, Charsets.BruteKeyspace(r), Charsets.Build(r).Length == 0 ? "select a character set" : null);
             min.IsEnabled = max.IsEnabled = r.Mask.Length == 0;
         }
+        est.Preview.Click += (_, _) => _ = PreviewStepAsync(Read());
         foreach (var cb in new[] { caps, smalls, digits, specials, user }) cb.IsCheckedChanged += (_, _) => Update();
         foreach (var tb in new[] { userText, mask, maskSym, est.Speed }) tb.TextChanged += (_, _) => Update();
         alphabet.SelectionChanged += (_, _) => Update();
@@ -858,6 +877,7 @@ public sealed class WizardWindow : Window
             var r = Read();
             ShowEstimate(est, Charsets.MaskKeyspace(r.HashcatMask, r.CustomCharsets, r.Increment, r.MinLength, r.MaxLength), len == 0 ? "enter a mask" : null);
         }
+        est.Preview.Click += (_, _) => _ = PreviewStepAsync(Read());
         foreach (var s in sets) s.TextChanged += (_, _) => Update();
         mask.TextChanged += (_, _) => Update();
         min.ValueChanged += (_, _) => Update();
@@ -1062,6 +1082,7 @@ public sealed class WizardWindow : Window
                 }
             };
         }
+        est.Preview.Click += (_, _) => _ = PreviewStepAsync(Read());
         skipMin.ValueChanged += (_, _) => Update();
         skipMax.ValueChanged += (_, _) => Update();
         est.Speed.TextChanged += (_, _) => Update();

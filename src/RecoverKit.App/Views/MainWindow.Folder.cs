@@ -393,6 +393,117 @@ public sealed partial class MainWindow
                 // skips (steps that failed before it started, or that it finished itself before it was stopped).
                 bool resume = saved is not null && FolderPlan.CanResume(saved.Steps, steps, plan?.Skipped.Select(x => x.Step).ToList() ?? []);
                 if (saved is not null && !resume) Log(LogKind.Info, "An interrupted attack of this file used other steps; starting the folder's steps.");
+
+                // Group other pending files with the same hashcat mode so hashcat attacks them in a single pass.
+                var batch = new List<(FolderItem Item, Detection Det, HashTarget Target)> { (item, det, target) };
+                if (!resume && !_settings.DontUsePasswordCache && CanBatch(target))
+                {
+                    int curIdx = queue.Items.IndexOf(item);
+                    for (int bi = curIdx + 1; bi < queue.Items.Count && batch.Count < 64; bi++)
+                    {
+                        var other = queue.Items[bi];
+                        if (other.State != FolderItemState.Pending) continue;
+                        Detection otherDet;
+                        try { otherDet = await Task.Run(() => FormatDetector.Detect(other.Path)); }
+                        catch (Exception ex) when (ex is not OutOfMemoryException) { continue; }
+                        if (otherDet.Target is not { } otherTarget || !CanBatch(otherTarget)) continue;
+                        if (otherTarget.FormatId != target.FormatId || otherTarget.Modes[0] != target.Modes[0]) continue;
+                        if (SessionState.Load(_settings, otherTarget) is not null) continue;
+                        other.FileKey = SessionState.KeyFor(otherTarget);
+                        other.Format = otherTarget.FormatName;
+                        batch.Add((other, otherDet, otherTarget));
+                    }
+                }
+                if (batch.Count > 1)
+                {
+                    var batchTarget = new HashTarget
+                    {
+                        FormatId = target.FormatId,
+                        FormatName = $"{target.FormatName} ({batch.Count} files)",
+                        Protection = target.Protection,
+                        Modes = target.Modes,
+                        HashLines = string.Join("\n", batch.Select(b => b.Target.HashLines.Trim())),
+                        Speed = target.Speed,
+                        MaxPasswordLength = target.MaxPasswordLength,
+                        Utf16Password = target.Utf16Password,
+                    };
+                    _current = new Detection { FilePath = det.FilePath, TypeName = det.TypeName, Target = batchTarget };
+                    Log(LogKind.Info, $"Batching {batch.Count} {target.FormatName} files together (mode {target.Modes[0]}): " +
+                        string.Join(", ", batch.Select(b => Path.GetFileName(b.Item.Path))));
+
+                    SessionResult batchResult;
+                    try { batchResult = await RunAsync(steps, null, FolderBadge(queue, batchTarget, scenarios), unattended: true, skipped: null); }
+                    catch (OperationCanceledException) when (_folderStop || _closeConfirmed)
+                    {
+                        ChargeFolderClock();
+                        SaveFolderQueue(queue);
+                        stopped = true;
+                        break;
+                    }
+                    catch (OperationCanceledException) when (_folderSkip is not null)
+                    {
+                        ChargeFolderClock();
+                        string reason = TakeFolderSkip()!;
+                        foreach (var b in batch) SkipFolderItem(queue, b.Item, reason);
+                        previousError = null;
+                        continue;
+                    }
+                    catch (Exception ex) when (ex is not OutOfMemoryException)
+                    {
+                        DebugLog.Error("Folder batch run: attack failed", ex);
+                        Log(LogKind.Error, "The attack failed: " + ex.Message);
+                        lastError = ex.Message;
+                        environmentError = _runStartFailed || FolderQueue.IsEnvironmentError(ex.Message);
+                        failed = !environmentError;
+                        SaveFolderQueue(queue);
+                        break;
+                    }
+
+                    ChargeFolderClock();
+                    string? batchSkip = TakeFolderSkip();
+                    if (batchSkip is not null && batchResult.Outcome == SessionOutcome.Stopped && batchResult.Passwords.Count == 0)
+                    {
+                        foreach (var b in batch) SkipFolderItem(queue, b.Item, batchSkip);
+                        previousError = null;
+                        continue;
+                    }
+
+                    lastError = batchResult.Error;
+                    FolderPause batchPause = FolderPause.None;
+                    foreach (var b in batch)
+                    {
+                        string? foundPw = await LookupPotfilePasswordAsync(b.Target);
+                        SessionResult itemResult;
+                        if (foundPw is not null)
+                        {
+                            _folderPasswords[b.Item.Path] = foundPw;
+                            itemResult = new SessionResult { Outcome = SessionOutcome.Found, Passwords = [foundPw] };
+                        }
+                        else if (batchResult.Outcome == SessionOutcome.Error)
+                        {
+                            itemResult = batchResult;
+                        }
+                        else if (batchResult.Outcome == SessionOutcome.Stopped)
+                        {
+                            itemResult = new SessionResult { Outcome = SessionOutcome.Stopped };
+                        }
+                        else
+                        {
+                            itemResult = new SessionResult { Outcome = SessionOutcome.NotFound };
+                        }
+                        var p = queue.Record(b.Item, itemResult, previousError, _runStartFailed);
+                        if (p != FolderPause.None) batchPause = p;
+                        previousError = itemResult.Outcome == SessionOutcome.Error ? itemResult.Error : null;
+                    }
+                    environmentError = batchPause == FolderPause.Environment;
+                    repeated = batchPause == FolderPause.RepeatedError;
+                    SaveFolderQueue(queue);
+                    if (batchResult.Outcome == SessionOutcome.Stopped && batchSkip is null || _folderStop || _closeConfirmed) { stopped = true; break; }
+                    if (environmentError || repeated) break;
+                    SetRunning(true);
+                    UpdateFolderStrip();
+                    continue;
+                }
                 // On resume the saved steps run; only the skipped steps the interrupted attack did not include are skipped now.
                 IReadOnlyList<(AttackSpec Step, ExhaustedStep Earlier)>? skippedNow = plan is null ? null
                     : resume ? FolderPlan.NotIn(plan.Skipped, saved!.Steps) : plan.Skipped;
@@ -519,6 +630,39 @@ public sealed partial class MainWindow
         {
             Line();
             Log(LogKind.Warning, $"Folder run stopped with {counts.Left} file{(counts.Left == 1 ? "" : "s")} left. Open the same folder again to continue it.");
+        }
+    }
+
+    private static bool CanBatch(HashTarget t) =>
+        t.Modes.Count == 1
+        && t.SevenZipCpu is null
+        && t.Rar3File is null
+        && t.ZipPartial is null
+        && t.ZipCheckBytes is null
+        && t.StayZip is null
+        && t.VolumeCredentials is null
+        && (t.ConfirmPassword is null || t.Modes[0] is 9400 or 9500 or 9600)
+        && !t.HashLines.Trim().Contains('\n');
+
+    private async Task<string?> LookupPotfilePasswordAsync(HashTarget target)
+    {
+        if (_hashcat is null || _settings.DontUsePasswordCache || !File.Exists(_settings.PotfilePath)) return null;
+        string tempHash = Path.Combine(Path.GetTempPath(), $"rk-batch-{Guid.NewGuid():N}.hash");
+        try
+        {
+            await File.WriteAllTextAsync(tempHash, target.HashLines.Trim() + "\n");
+            var found = await _hashcat.ShowAsync(target.Modes[0], tempHash, _settings.PotfilePath, target.VolumeCredentials);
+            return found.Count > 0 ? found[0] : null;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            DebugLog.Warn("Batch potfile lookup failed: " + ex.Message);
+            return null;
+        }
+        finally
+        {
+            try { if (File.Exists(tempHash)) File.Delete(tempHash); }
+            catch (IOException) { }
         }
     }
 

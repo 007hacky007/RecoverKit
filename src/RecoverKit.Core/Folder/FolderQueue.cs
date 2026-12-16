@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using RecoverKit.Core.Attacks;
 using RecoverKit.Core.Formats;
 using RecoverKit.Core.Hashcat;
@@ -31,7 +32,7 @@ public sealed class FolderItem
 }
 
 /// <summary>The files of a folder run, the attack choice and how far the run got. Saved as JSON so a stopped run can continue.</summary>
-public sealed class FolderQueue
+public sealed partial class FolderQueue
 {
     public string Folder { get; set; } = "";
     /// <summary><see cref="FolderPlan.Automatic"/>, a scenario name, or <see cref="FolderPlan.Custom"/>.</summary>
@@ -58,16 +59,37 @@ public sealed class FolderQueue
     /// <paramref name="detect"/>: Pending when it has a target, NotProtected when not, Unreadable when it cannot be read.
     /// <paramref name="progress"/> gets (files checked, files found) before each file and at the end.
     /// </summary>
-    public static FolderQueue Scan(string folder, Func<string, Detection> detect, CancellationToken ct, IProgress<(int Done, int Total)>? progress = null)
+    public static FolderQueue Scan(string folder, Func<string, Detection> detect, CancellationToken ct,
+        IProgress<(int Done, int Total)>? progress = null, bool useCache = true)
     {
         var files = Files(folder, ct);
         files.Sort(StringComparer.OrdinalIgnoreCase);
+        files = DeduplicateMultiVolumeParts(files);
+        var cache = useCache ? FolderScanCache.Load(folder) : null;
+        var nextCache = useCache ? new FolderScanCache() : null;
         var queue = new FolderQueue { Folder = folder };
         foreach (var file in files)
         {
             ct.ThrowIfCancellationRequested();
             progress?.Report((queue.Items.Count, files.Count));
             var item = new FolderItem { Path = file };
+            FileInfo? fi = null;
+            try { fi = new FileInfo(file); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+
+            if (cache is not null && fi is { Exists: true }
+                && cache.Entries.TryGetValue(file, out var cached)
+                && cached.Size == fi.Length && cached.ModifiedUtc == fi.LastWriteTimeUtc)
+            {
+                item.State = cached.State;
+                item.Format = cached.Format;
+                item.FileKey = cached.FileKey;
+                item.Message = cached.Message;
+                nextCache!.Entries[file] = cached;
+                queue.Items.Add(item);
+                continue;
+            }
+
             try
             {
                 var d = detect(file);
@@ -95,11 +117,90 @@ public sealed class FolderQueue
                 item.State = FolderItemState.Unreadable;
                 item.Message = ex.Message;
             }
+            if (nextCache is not null && fi is { Exists: true })
+            {
+                nextCache.Entries[file] = new FolderScanCache.Entry
+                {
+                    Size = fi.Length,
+                    ModifiedUtc = fi.LastWriteTimeUtc,
+                    State = item.State,
+                    Format = item.Format,
+                    FileKey = item.FileKey,
+                    Message = item.Message,
+                };
+            }
             queue.Items.Add(item);
         }
+        nextCache?.Save(folder);
         progress?.Report((files.Count, files.Count));
         return queue;
     }
+
+    /// <summary>
+    /// Omits secondary parts of split/multi-volume archives (.7z.002, .zip.002, .z01, .part2.rar, .r00, etc.)
+    /// when the primary volume is present in the same folder so the archive is only queued once.
+    /// </summary>
+    internal static List<string> DeduplicateMultiVolumeParts(List<string> files)
+    {
+        var present = new HashSet<string>(files, StringComparer.OrdinalIgnoreCase);
+        var result = new List<string>(files.Count);
+        foreach (var file in files)
+        {
+            if (IsSecondaryVolumePart(file, present)) continue;
+            result.Add(file);
+        }
+        return result;
+    }
+
+    private static bool IsSecondaryVolumePart(string path, HashSet<string> present)
+    {
+        var mRarPart = RarPartRegex().Match(path);
+        if (mRarPart.Success && int.TryParse(mRarPart.Groups[2].Value, out int rarNum) && rarNum > 1)
+        {
+            string stem = mRarPart.Groups[1].Value;
+            int width = mRarPart.Groups[2].Value.Length;
+            for (int i = 1; i < rarNum; i++)
+            {
+                if (present.Contains($"{stem}.part{i.ToString().PadLeft(width, '0')}.rar")
+                    || present.Contains($"{stem}.part{i}.rar"))
+                    return true;
+            }
+        }
+
+        var mRarOld = RarOldPartRegex().Match(path);
+        if (mRarOld.Success && present.Contains(mRarOld.Groups[1].Value + ".rar"))
+            return true;
+
+        var mZipSpan = ZipSpannedPartRegex().Match(path);
+        if (mZipSpan.Success && present.Contains(mZipSpan.Groups[1].Value + ".zip"))
+            return true;
+
+        var mNum = NumberedVolumeRegex().Match(path);
+        if (mNum.Success && int.TryParse(mNum.Groups[2].Value, out int partNum) && partNum > 1)
+        {
+            string stem = mNum.Groups[1].Value;
+            int width = mNum.Groups[2].Value.Length;
+            for (int i = 1; i < partNum; i++)
+            {
+                if (present.Contains(stem + i.ToString().PadLeft(width, '0')))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    [GeneratedRegex(@"^(.*)\.part0*(\d+)\.rar$", RegexOptions.IgnoreCase)]
+    private static partial Regex RarPartRegex();
+
+    [GeneratedRegex(@"^(.*)\.r\d{2,}$", RegexOptions.IgnoreCase)]
+    private static partial Regex RarOldPartRegex();
+
+    [GeneratedRegex(@"^(.*)\.z\d{2,}$", RegexOptions.IgnoreCase)]
+    private static partial Regex ZipSpannedPartRegex();
+
+    [GeneratedRegex(@"^(.*\.)(\d{3,})$", RegexOptions.IgnoreCase)]
+    private static partial Regex NumberedVolumeRegex();
 
     /// <summary>
     /// Every file under <paramref name="folder"/>, hidden ones and links included. Subfolders that are

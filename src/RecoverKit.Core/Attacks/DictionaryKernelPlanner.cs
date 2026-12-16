@@ -128,7 +128,7 @@ internal static class DictionaryKernelPlanner
                 { steps.Add(spec.Clone()); AddRescued(); continue; }
                 var (pure, optimized) = Rates(mode, effective);
                 double hybrid = 0;
-                if (Native.HybridRunner.Plan(mode, target.HashLines, attack, effective, devices, target.VolumeCredentials, target.ZipPartial) is { Dictionary: not null } plan)
+                if (Native.HybridRunner.Plan(mode, target.CpuHashLines, attack, effective, devices, target.VolumeCredentials, target.ZipPartial) is { Dictionary: not null } plan)
                     hybrid = pure + (effective.CpuSpeedByMode.TryGetValue(mode, out var cpu) && cpu > 0 ? cpu
                         : plan.Kernel.SpeedHint * Native.HybridRunner.CpuThreads(effective, devices, hashcatRunning: true));
                 steps.AddRange(await PlanAsync(spec, attack, info.OptimizedPasswordLenMax.Value, pure, optimized, tail, log, ct, hybridRate: hybrid));

@@ -243,15 +243,56 @@ internal sealed class FolderWindow : Window
         if (item.Format is { } format) ToolTip.SetTip(Cell(format, 1, dim: true), format);
 
         string? password = item.State == FolderItemState.Found ? _password?.Invoke(item) : null;
-        var state = Cell(StateText(item, item.Path == CurrentPath && !_setup, password), 2);
-        state.Foreground = StateBrush(item.State);
-        if (password is not null)
+        string stateText = StateText(item, item.Path == CurrentPath && !_setup, password);
+        if (password is { Length: > 0 })
         {
-            state.FontFamily = Ui.Styles.Mono;
-            if (password.Length == 0) state.FontStyle = FontStyle.Italic;
+            var pw = new SelectableTextBlock
+            {
+                Text = stateText,
+                Foreground = StateBrush(item.State),
+                FontFamily = Ui.Styles.Mono,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            if (item.Message is { Length: > 0 } m) ToolTip.SetTip(pw, m);
+            var copy = L.Button("Copy", () => { }, 56);
+            copy.Padding = new Thickness(6, 2);
+            copy.FontSize = 11;
+            copy.VerticalAlignment = VerticalAlignment.Center;
+            copy.Click += async (_, _) => await CopyAsync(copy, password);
+            var cell = new DockPanel { LastChildFill = true };
+            DockPanel.SetDock(copy, Dock.Right);
+            copy.Margin = new Thickness(6, 0, 0, 0);
+            cell.Children.Add(copy);
+            cell.Children.Add(pw);
+            row.Put(cell, 0, 2);
         }
-        if (item.Message is { Length: > 0 } message) ToolTip.SetTip(state, message);
+        else
+        {
+            var state = Cell(stateText, 2);
+            state.Foreground = StateBrush(item.State);
+            if (password is not null)
+            {
+                state.FontFamily = Ui.Styles.Mono;
+                if (password.Length == 0) state.FontStyle = FontStyle.Italic;
+            }
+            if (item.Message is { Length: > 0 } message) ToolTip.SetTip(state, message);
+        }
         return row;
+    }
+
+    private async Task CopyAsync(Button button, string text)
+    {
+        if (Clipboard is not { } clipboard) return;
+        try { await Avalonia.Input.Platform.ClipboardExtensions.SetTextAsync(clipboard, text); }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            DebugLog.Warn("Clipboard: " + ex.Message);
+            return;
+        }
+        button.Content = "Copied";
+        await Task.Delay(1500);
+        button.Content = "Copy";
     }
 
     /// <summary>What the list shows for a file; a found file's password when it is known.</summary>

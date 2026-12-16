@@ -257,6 +257,8 @@ public static class ZipExtractor
         return new ZipStayTarget { Entries = entries };
     }
 
+    private const int WinZipAesHashcatMaxBody = 4096;
+
     private static HashTarget WinZipAes(Stream s, ZipEntry e, long delta, Detection d)
     {
         int saltLen = e.AesStrength switch { 1 => 8, 2 => 12, 3 => 16, _ => throw new FormatException("Bad AES strength.") };
@@ -269,13 +271,27 @@ public static class ZipExtractor
         int bits = 64 * (e.AesStrength + 1);
         d.TypeName = "WinZip AES archive";
         d.Add("Attacked entry", $"{e.Name} ({e.CompSize:N0} bytes)");
+        string fullLine = $"$zip2$*0*{e.AesStrength}*0*{Bin.Hex(salt)}*{Bin.Hex(pv)}*{body.Length:x}*{Bin.Hex(body)}*{Bin.Hex(auth)}*$/zip2$";
+        bool oversized = body.Length > WinZipAesHashcatMaxBody;
+        string hashcatLine = oversized
+            ? $"$zip2$*0*{e.AesStrength}*0*{Bin.Hex(salt)}*{Bin.Hex(pv)}*0**{Bin.Hex(auth)}*$/zip2$"
+            : fullLine;
+        Func<byte[], bool>? confirm = null;
+        if (oversized)
+        {
+            var kernel = Native.Kernels.WinZipAesKernel.TryParse(fullLine)
+                ?? throw new FormatException("The AES entry cannot be checked from the archive.");
+            confirm = password => kernel.Verify(password);
+        }
         return new HashTarget
         {
             FormatId = "WZAE",
             FormatName = "WinZip AES archive",
             Protection = $"AES-{bits}, PBKDF2-SHA1 1000 iterations",
             Modes = [13600],
-            HashLines = $"$zip2$*0*{e.AesStrength}*0*{Bin.Hex(salt)}*{Bin.Hex(pv)}*{body.Length:x}*{Bin.Hex(body)}*{Bin.Hex(auth)}*$/zip2$",
+            HashLines = hashcatLine,
+            FullHashLines = oversized ? fullLine : null,
+            ConfirmPassword = confirm,
             Speed = SpeedClass.Medium,
         };
     }

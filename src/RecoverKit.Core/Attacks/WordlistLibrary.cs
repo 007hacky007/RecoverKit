@@ -247,6 +247,55 @@ public sealed class WordlistLibrary
         finally { gate.Release(); }
     }
 
-    public static IEnumerable<string> DataFiles(string? dataPath) => dataPath is not null && Directory.Exists(dataPath)
-        ? Directory.EnumerateFiles(dataPath).Where(p => new[] { ".txt", ".dic", ".lst" }.Contains(Path.GetExtension(p), StringComparer.OrdinalIgnoreCase)) : [];
+    private sealed record DataFilesCacheEntry(string Directory, DateTime ModifiedUtc, string[] Files);
+    private static readonly Lock DataFilesCacheLock = new();
+    private static DataFilesCacheEntry? _dataFilesCache;
+
+    public static IEnumerable<string> DataFiles(string? dataPath)
+    {
+        if (string.IsNullOrWhiteSpace(dataPath) || !Directory.Exists(dataPath)) return [];
+        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataPath));
+        DateTime dirMtime = Directory.GetLastWriteTimeUtc(full);
+        string cacheFile = Path.Combine(Settings.AppDataDir, "wordlist-dir-cache.json");
+
+        lock (DataFilesCacheLock)
+        {
+            if (_dataFilesCache is { } mem
+                && string.Equals(mem.Directory, full, StringComparison.OrdinalIgnoreCase)
+                && mem.ModifiedUtc == dirMtime)
+                return mem.Files;
+
+            try
+            {
+                if (File.Exists(cacheFile))
+                {
+                    var disk = System.Text.Json.JsonSerializer.Deserialize<DataFilesCacheEntry>(File.ReadAllText(cacheFile));
+                    if (disk is { Files: not null }
+                        && string.Equals(disk.Directory, full, StringComparison.OrdinalIgnoreCase)
+                        && disk.ModifiedUtc == dirMtime)
+                    {
+                        _dataFilesCache = disk;
+                        return disk.Files;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { }
+        }
+
+        string[] files = Directory.EnumerateFiles(full)
+            .Where(p => new[] { ".txt", ".dic", ".lst" }.Contains(Path.GetExtension(p), StringComparer.OrdinalIgnoreCase))
+            .ToArray();
+        var entry = new DataFilesCacheEntry(full, dirMtime, files);
+        lock (DataFilesCacheLock)
+        {
+            _dataFilesCache = entry;
+            try
+            {
+                Directory.CreateDirectory(Settings.AppDataDir);
+                File.WriteAllText(cacheFile, System.Text.Json.JsonSerializer.Serialize(entry));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+        return files;
+    }
 }
