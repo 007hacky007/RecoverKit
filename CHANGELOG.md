@@ -3,7 +3,7 @@
 All notable changes to RecoverKit. Downloads are on the
 [releases page](https://github.com/007hacky007/RecoverKit/releases).
 
-## [Unreleased]
+## [1.12.1] - 2026-12-17
 
 ### Changed
 - The live view no longer shows a sample from anywhere in the step ("e.g. ..."). "Testing: ..." is a
@@ -524,6 +524,7 @@ First release, for Windows.
 - Guaranteed 40-bit key search for Office 97-2003 and early PDF files.
 - Benchmark with an HTML report, word list and Wi-Fi table generators, and update checks on request.
 
+[1.12.1]: https://github.com/007hacky007/RecoverKit/releases/tag/v1.12.1
 [1.12.0]: https://github.com/007hacky007/RecoverKit/releases/tag/v1.12.0
 [1.11.0]: https://github.com/007hacky007/RecoverKit/releases/tag/v1.11.0
 [1.10.0]: https://github.com/007hacky007/RecoverKit/releases/tag/v1.10.0
