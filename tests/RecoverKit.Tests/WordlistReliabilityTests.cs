@@ -51,7 +51,8 @@ public sealed class WordlistReliabilityTests : IDisposable
         try
         {
             var download = new WordlistDownloads(http, _ => long.MaxValue, TimeSpan.FromMilliseconds(200));
-            var ex = await Assert.ThrowsAsync<IOException>(() => download.Enqueue(library, Detail(bytes)).Completion.WaitAsync(TimeSpan.FromSeconds(5)));
+            // The 200 ms stall ends the download; the wait only keeps a broken test from hanging, and a busy CI runner needs room.
+            var ex = await Assert.ThrowsAsync<IOException>(() => download.Enqueue(library, Detail(bytes)).Completion.WaitAsync(TimeSpan.FromSeconds(30)));
             Assert.Contains("stopped sending", ex.Message);
             string part = Assert.Single(Directory.GetFiles(dir, "*.part"));
             Assert.Equal(10, new FileInfo(part).Length);
