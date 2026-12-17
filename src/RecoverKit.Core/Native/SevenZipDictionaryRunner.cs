@@ -44,6 +44,7 @@ internal sealed class SevenZipDictionaryRunner
         var watch = Stopwatch.StartNew();
         long started = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         HashcatStatus? last = null;
+        byte[]? current = null;   // the last word of the batch just tested
         void Report(int status)
         {
             last = new HashcatStatus
@@ -53,6 +54,7 @@ internal sealed class SevenZipDictionaryRunner
                 TotalHashes = 1, TimeStart = started,
                 Devices = [new DeviceSpeed { Id = 0, Type = "CPU", Name = "CPU (built-in engine)",
                     Speed = (done - resumed) / Math.Max(watch.Elapsed.TotalSeconds, .001) }],
+                Candidate = status == 3 && current is not null ? HashcatStatus.CandidateText(current) : null,
             };
             Status?.Invoke(last);
         }
@@ -95,7 +97,7 @@ internal sealed class SevenZipDictionaryRunner
                     File.Delete(restore); Report(6);
                     return new RunResult { Outcome = RunOutcome.Cracked, Passwords = [password], LastStatus = last };
                 }
-                if (!ct.IsCancellationRequested) done += batch.Count;
+                if (!ct.IsCancellationRequested) { done += batch.Count; current = batch[^1]; }
                 // A cancelled batch may contain untested words. Keep its starting position.
                 if (watch.Elapsed.TotalSeconds >= nextReport) { Report(3); nextReport += ProgressInterval.TotalSeconds; }
             }

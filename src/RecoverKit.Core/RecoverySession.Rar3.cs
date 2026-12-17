@@ -192,6 +192,7 @@ public sealed partial class RecoverySession
         var watch = System.Diagnostics.Stopwatch.StartNew();
         long started = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         HashcatStatus? last = null;
+        byte[]? current = null;   // the last word of the batch just tested
         int threads = settings.MaxCpuThreads > 0 ? Math.Min(settings.MaxCpuThreads, Environment.ProcessorCount) : Environment.ProcessorCount;
         void Report(int status)
         {
@@ -200,6 +201,7 @@ public sealed partial class RecoverySession
                 Status = status, ProgressDone = done, ResumedFrom = resumed,
                 ProgressTotal = (long)BigInteger.Min(attack.Keyspace, long.MaxValue), TotalHashes = 1, TimeStart = started,
                 Devices = [new DeviceSpeed { Id = 0, Type = "CPU", Name = "CPU (built-in engine)", Speed = (done - resumed) / Math.Max(watch.Elapsed.TotalSeconds, .001) }],
+                Candidate = status == 3 && current is not null ? HashcatStatus.CandidateText(current) : null,
             };
             Status?.Invoke(last);
         }
@@ -252,7 +254,7 @@ public sealed partial class RecoverySession
                     Report(6);
                     return new RunResult { Outcome = RunOutcome.Cracked, Passwords = [password], LastStatus = last };
                 }
-                if (!ct.IsCancellationRequested) done += batch.Count;
+                if (!ct.IsCancellationRequested) { done += batch.Count; current = batch[^1]; }
                 await File.WriteAllTextAsync(checkpoint, JsonSerializer.Serialize(new Rar3DictionaryPoint(done, fingerprint)), CancellationToken.None);
                 Report(3);
             }

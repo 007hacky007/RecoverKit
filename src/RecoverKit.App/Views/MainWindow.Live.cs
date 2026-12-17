@@ -46,10 +46,6 @@ public sealed partial class MainWindow
     private DateTime _attackStarted;
     private DispatcherTimer? _uiTimer;
     private CancellationTokenSource? _sensorPoll;
-    private CancellationTokenSource? _sampleCts;
-    private IReadOnlyList<string> _liveSamples = [];
-    private int _liveSampleIndex;
-    private DateTime _lastSampleRotate;
     private volatile IReadOnlyList<GpuReading> _polled = [];
     private volatile HashcatStatus? _latest;
     private HashcatStatus? _applied;
@@ -159,7 +155,7 @@ public sealed partial class MainWindow
     {
         StopUiTimer();
         StopSensorPoll();
-        StopSamplePreview();
+        ClearLiveCandidate();
         _liveActive = false;
         _live.IsVisible = _foundCard.IsVisible = _detailsToggle.IsVisible = false;
         _infoScroll.IsVisible = true;
@@ -193,8 +189,7 @@ public sealed partial class MainWindow
         _liveDevices.Text = "Waiting for the running devices...";
         _spark.Clear();
         _lastSample = DateTime.MinValue;
-        _lastSampleRotate = DateTime.MinValue;
-        StopSamplePreview();
+        ClearLiveCandidate();
         BuildChips();
         SetDetails(false);
         if (badge is not null) _fileCard.SetBadge(badge, FileCard.BadgeKind.Accent);
@@ -271,13 +266,6 @@ public sealed partial class MainWindow
             _lastSample = DateTime.UtcNow;
             _spark.Add(_thermal?.State == ThermalState.Paused ? 0 : a.TotalSpeed);
         }
-        if (_liveSamples.Count > 0 && DateTime.UtcNow - _lastSampleRotate >= TimeSpan.FromMilliseconds(1400))
-        {
-            _lastSampleRotate = DateTime.UtcNow;
-            _liveSampleIndex = (_liveSampleIndex + 1) % _liveSamples.Count;
-            _tickerSample.Text = "e.g. " + _liveSamples[_liveSampleIndex];
-            _tickerSample.IsVisible = true;
-        }
     }
 
     private void OnStepStarted(int index, int count, string description)
@@ -293,52 +281,27 @@ public sealed partial class MainWindow
         _tickerText.Text = "starting...";
         _liveDevices.Text = "Waiting for the running devices...";
         BuildChips();
-        StartSamplePreview(index);
+        ClearLiveCandidate();
     }
 
-    private void StopSamplePreview()
+    private void ClearLiveCandidate()
     {
-        _sampleCts?.Cancel();
-        _sampleCts?.Dispose();
-        _sampleCts = null;
-        _liveSamples = [];
-        _liveSampleIndex = 0;
         _tickerSample.Text = "";
         _tickerSample.IsVisible = false;
     }
 
-    private void StartSamplePreview(int index)
+    /// <summary>
+    /// A candidate the engine tested at about this point (<see cref="HashcatStatus.Candidate"/>), worked out from its
+    /// position; hidden when the engine's position gives none. Never a sample picked from elsewhere in the step.
+    /// </summary>
+    private void ShowLiveCandidate(HashcatStatus s)
     {
-        StopSamplePreview();
-        if (index < 0 || index >= _liveSteps.Count || _current?.Target is not { } target) return;
-        var spec = _liveSteps[index];
-        if (spec.Kind is AttackKind.KeySearch or AttackKind.StayZip) return;
-        var cts = _sampleCts = new CancellationTokenSource();
-        var ct = cts.Token;
-        var ctx = new PlannerContext { DataPath = _settings.DataPath, HashcatDir = _hashcat?.Directory, DefaultDictionary = _settings.DefaultDictionary };
-        var tool = _hashcat;
-        _ = Task.Run(async () =>
+        if (s.Status == 3 && s.Candidate is { Length: > 0 } candidate)
         {
-            try
-            {
-                var samples = await CandidatePreview.SampledAsync(spec, target, ctx, tool, count: 200, ct);
-                if (ct.IsCancellationRequested || samples.Count == 0) return;
-                Dispatcher.UIThread.Post(() =>
-                {
-                    if (ct.IsCancellationRequested) return;
-                    _liveSamples = samples;
-                    _liveSampleIndex = 0;
-                    _lastSampleRotate = DateTime.UtcNow;
-                    _tickerSample.Text = "e.g. " + samples[0];
-                    _tickerSample.IsVisible = true;
-                });
-            }
-            catch (OperationCanceledException) { }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
-            {
-                DebugLog.Info("Live sample preview skipped: " + ex.Message);
-            }
-        }, ct);
+            _tickerSample.Text = "Testing: " + candidate;
+            _tickerSample.IsVisible = true;
+        }
+        else ClearLiveCandidate();
     }
 
     private void OpenLivePreview()
@@ -358,6 +321,7 @@ public sealed partial class MainWindow
         _ring.Value = Math.Clamp(s.Fraction, 0, 1);
         double speed = s.TotalSpeed;
         _tickerText.Text = HashcatStatus.TryingText(s, _stepLabel);
+        ShowLiveCandidate(s);
         _sparkSpeed.Text = Fmt.Speed(speed);
         if (_thermal?.State == ThermalState.Paused) return;
         _ringPct.Text = $"{Math.Floor(s.Fraction * 100):0}%";

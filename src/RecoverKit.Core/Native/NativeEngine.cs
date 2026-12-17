@@ -17,6 +17,8 @@ public sealed class NativeProgress
     public double Speed { get; init; }       // candidates per second (recent)
     public DateTime Started { get; init; }
     public long ResumedFrom { get; init; }   // candidates of this length done before this run (resume)
+    /// <summary>A candidate at the progress point: the first prefix not counted as done, with the first last character.</summary>
+    public byte[]? Candidate { get; init; }
 }
 
 public enum NativeOutcome { Found, Exhausted, Stopped }
@@ -81,6 +83,28 @@ public sealed class NativeEngine(NativeKernel kernel, MaskSpace space)
         int hit = rest == 1 ? worker.Search(packed.AsSpan(k * prefixLen, prefixLen), last)
                             : worker.SearchBatch(packed.AsSpan(k * prefixLen, prefixLen * rest), rest, last);
         return hit < 0 ? -1 : k * n + hit;
+    }
+
+    /// <summary>
+    /// The candidate of length <paramref name="len"/> at flat index <paramref name="at"/> (prefix * last length + last index,
+    /// the last prefix position varying fastest), shown with the first last character: a batch runs through every last
+    /// character at once.
+    /// </summary>
+    internal static byte[] CandidateAt(IReadOnlyList<byte[]> pos, int len, long at)
+    {
+        byte[] last = pos[len - 1];
+        long prefixCount = 1;
+        for (int i = 0; i < len - 1; i++) prefixCount *= pos[i].Length;
+        long rem = Math.Clamp(at / last.Length, 0, prefixCount - 1);
+        var pw = new byte[len];
+        for (int i = len - 2; i >= 0; i--)
+        {
+            int n = pos[i].Length;
+            pw[i] = pos[i][(int)(rem % n)];
+            rem /= n;
+        }
+        pw[len - 1] = last[0];
+        return pw;
     }
 
     private NativeResult? RunLength(int len, long startPrefix, CancellationToken ct, out long tested)
@@ -224,7 +248,8 @@ public sealed class NativeEngine(NativeKernel kernel, MaskSpace space)
                 lastDone = d;
                 lastTime = now;
             }
-            Progress?.Invoke(new NativeProgress { Length = len, Done = Math.Min(d, total), Total = total, Speed = speed, Started = started, ResumedFrom = startPrefix * last.Length });
+            Progress?.Invoke(new NativeProgress { Length = len, Done = Math.Min(d, total), Total = total, Speed = speed, Started = started, ResumedFrom = startPrefix * last.Length,
+                Candidate = d < total ? CandidateAt(pos, len, d) : null });
         }
         // A length that ends before the first check above still reports where it stands.
         Progress?.Invoke(new NativeProgress { Length = len, Done = Math.Min(Volatile.Read(ref done), total), Total = total, Speed = speed, Started = started, ResumedFrom = startPrefix * last.Length });

@@ -661,6 +661,8 @@ public sealed partial class HashcatRunner(HashcatTool tool)
         HashcatStatus? last = null;
         var tail = new Queue<string>();
         ThermalController? guard = null;
+        // hashcat's JSON status names no candidate; for dictionary attacks one is looked up at the reported position.
+        using var position = useStdin || r.ZipFilterReplayPending is not null ? null : DictionaryPosition.For(tool, r.Mode, r.Attack.Args);
 
         p.OutputDataReceived += (_, e) =>
         {
@@ -683,6 +685,7 @@ public sealed partial class HashcatRunner(HashcatTool tool)
                             Temperature = d.Temperature, Utilization = d.Utilization } : d).ToList());
                 if (r.ZipFilterReplayPending?.Invoke() == true) st = st.With(restorePoint: 0);
                 if (useStdin) st = st.WithStdinTotal(r.Attack.Keyspace);
+                if (position is not null) st = st.WithCandidate(position.Update(st));
                 last = st;
                 GpuTemperature.Record(st);
                 StatusReceived?.Invoke(guard?.Adjust(st) ?? st);

@@ -5,6 +5,14 @@ All notable changes to RecoverKit. Downloads are on the
 
 ## [Unreleased]
 
+### Changed
+- The live view no longer shows a sample from anywhere in the step ("e.g. ..."). "Testing: ..." is a
+  candidate the attack tested at about its current position: the built-in CPU engine reports its
+  own, and for hashcat it is worked out from the restore point and progress, so it can be a moment
+  behind or ahead of the attack. It is hidden where hashcat's position cannot be turned into a
+  candidate (a mask attack on the GPU alone, which uses hashcat's own Markov order, and candidates
+  fed through stdin).
+
 ### Fixed
 - Folder mode: a batch no longer fails with hashcat's "This hash-mode plugin cannot crack multiple
   hashes with the same salt" (RAR 3 `-m 23800`, also RAR 5 and WinZip AES). Files that share a salt

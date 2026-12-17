@@ -381,7 +381,7 @@ public static class CandidatePreview
         return -1;
     }
 
-    private static async Task<IReadOnlyList<string>> RunHashcatStdoutAsync(
+    internal static async Task<IReadOnlyList<string>> RunHashcatStdoutAsync(
         HashcatTool tool, IReadOnlyList<string> attackArgs, int count, CancellationToken ct)
     {
         if (!File.Exists(tool.Exe)) return [];

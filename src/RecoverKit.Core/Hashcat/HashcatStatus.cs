@@ -38,6 +38,13 @@ public sealed class HashcatStatus
     public long EstimatedStop { get; init; }
     public List<DeviceSpeed> Devices { get; init; } = new();
 
+    /// <summary>
+    /// A password candidate the engine tested at about this point of the attack, worked out from its position (hashcat
+    /// reports no candidates in its JSON status), or null when the position cannot be turned into a candidate. It can lag
+    /// a little: the engine may have tested it a moment ago, many others at the same time.
+    /// </summary>
+    public string? Candidate { get; init; }
+
     public double TotalSpeed => Devices.Sum(d => d.Speed);
     public double Fraction => ProgressTotal > 0 ? (double)ProgressDone / ProgressTotal : Status is 5 or 6 ? 1 : 0;
 
@@ -83,8 +90,27 @@ public sealed class HashcatStatus
         Status = status ?? Status, GuessBase = GuessBase, GuessMod = GuessMod, GuessBasePercent = GuessBasePercent,
         MaskLength = MaskLength, ProgressDone = progressDone ?? ProgressDone, ProgressTotal = progressTotal ?? ProgressTotal, RestorePoint = restorePoint ?? RestorePoint,
         ResumedFrom = ResumedFrom, Rejected = Rejected, RecoveredHashes = RecoveredHashes, TotalHashes = TotalHashes,
-        TimeStart = timeStart ?? TimeStart, EstimatedStop = EstimatedStop, Devices = devices ?? Devices,
+        TimeStart = timeStart ?? TimeStart, EstimatedStop = EstimatedStop, Devices = devices ?? Devices, Candidate = Candidate,
     };
+
+    /// <summary>This status with <see cref="Candidate"/> set to <paramref name="candidate"/> (null clears it).</summary>
+    public HashcatStatus WithCandidate(string? candidate) => new()
+    {
+        Status = Status, GuessBase = GuessBase, GuessMod = GuessMod, GuessBasePercent = GuessBasePercent,
+        MaskLength = MaskLength, ProgressDone = ProgressDone, ProgressTotal = ProgressTotal, RestorePoint = RestorePoint,
+        ResumedFrom = ResumedFrom, Rejected = Rejected, RecoveredHashes = RecoveredHashes, TotalHashes = TotalHashes,
+        TimeStart = TimeStart, EstimatedStop = EstimatedStop, Devices = Devices, Candidate = candidate,
+    };
+
+    /// <summary>
+    /// Text for a candidate's bytes: UTF-8 when they are valid UTF-8, else one character per byte (Latin-1), as hashcat
+    /// prints a $HEX[] candidate's bytes.
+    /// </summary>
+    public static string CandidateText(ReadOnlySpan<byte> bytes)
+    {
+        try { return new System.Text.UTF8Encoding(false, true).GetString(bytes); }
+        catch (System.Text.DecoderFallbackException) { return System.Text.Encoding.Latin1.GetString(bytes); }
+    }
 
     /// <summary>
     /// hashcat cannot know how many candidates arrive through stdin and reports the total equal to what it has

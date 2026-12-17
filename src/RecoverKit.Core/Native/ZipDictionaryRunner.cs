@@ -24,6 +24,7 @@ internal sealed class ZipDictionaryRunner
         var watch = Stopwatch.StartNew();
         long start = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         HashcatStatus? last = null;
+        string? current = null;   // the word just checked
         void Report(int status)
         {
             last = new HashcatStatus
@@ -33,6 +34,7 @@ internal sealed class ZipDictionaryRunner
                 TotalHashes = 1, TimeStart = start,
                 Devices = [new DeviceSpeed { Id = 0, Type = "CPU", Name = "CPU (built-in engine)",
                     Speed = (done - resumed) / Math.Max(watch.Elapsed.TotalSeconds, .001) }],
+                Candidate = status == 3 ? current : null,
             };
             Status?.Invoke(last);
         }
@@ -60,7 +62,7 @@ internal sealed class ZipDictionaryRunner
                         Report(6);
                         return new RunResult { Outcome = RunOutcome.Cracked, Passwords = [found], LastStatus = last };
                     }
-                    if (watch.Elapsed.TotalSeconds >= nextReport) { Report(3); nextReport += 2; }
+                    if (watch.Elapsed.TotalSeconds >= nextReport) { current = word; Report(3); nextReport += 2; }
                 }
                 File.Delete(restore);
                 Report(5);

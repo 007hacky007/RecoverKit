@@ -363,6 +363,9 @@ public sealed class HybridRunner
         private long _boxPrefix;          // CPU: resume prefix in that box (on stop)
         private HybridResumePoint? _pending;
         private List<DeviceSpeed> _gpuDevices = new();
+        private long _hcSkip;             // first base word of hashcat's current run
+        private string? _gpuCandidate;    // a candidate hashcat tested lately (mask orders only)
+        private byte[]? _cpuCandidate;    // a candidate the CPU tested lately
         private DateTime _gpuStatusAt;
         private int _rebalances, _gpuStatuses;
         private bool _rebalanceRequested;
@@ -495,6 +498,7 @@ public sealed class HybridRunner
                             {
                                 skip = _lo; count = x - _lo;
                                 _hcEnd = x; _hcRunning = true; _hcReported = false; _hcProgress = 0; _hcLive = _lo;
+                                _hcSkip = _lo; _gpuCandidate = null;
                                 _hcStarted = Stopwatch.StartNew();
                                 _correctedThisRun = false; _gpuStatuses = 0;
                             }
@@ -625,6 +629,11 @@ public sealed class HybridRunner
                 if (st.Status == 3) { _hcReported = true; _gpuStatuses++; }
                 _hcProgress = Math.Max(0, st.ProgressDone);
                 if (st.RestorePoint >= _lo && st.RestorePoint <= _hcEnd) _hcLive = Math.Max(_hcLive, st.RestorePoint);
+                if (st.Status == 3 && _order.Dictionary is null
+                    && HashcatOrder.Position(_hcSkip, _hcEnd, _a, st.RestorePoint, st.ProgressDone) is { } at)
+                    _gpuCandidate = HashcatStatus.CandidateText(_order.KernelCandidate(at.Step, at.BaseWord));
+                else if (st.Status == 3 && _order.Dictionary is not null && st.Candidate is not null)
+                    _gpuCandidate = st.Candidate;   // looked up by the hashcat runner (DictionaryPosition)
                 _gpuDevices = st.Devices.Where(d => !d.Type.Contains("CPU", StringComparison.OrdinalIgnoreCase)).ToList();
                 _gpuStatusAt = DateTime.UtcNow;
                 double speed = st.TotalSpeed;
@@ -749,7 +758,8 @@ public sealed class HybridRunner
             lock (_lock)
             {
                 var devices = new List<DeviceSpeed>();
-                if (_hcRunning && DateTime.UtcNow - _gpuStatusAt < TimeSpan.FromSeconds(10)) devices.AddRange(_gpuDevices);
+                bool gpuRecent = _hcRunning && DateTime.UtcNow - _gpuStatusAt < TimeSpan.FromSeconds(10);
+                if (gpuRecent) devices.AddRange(_gpuDevices);
                 devices.Add(new DeviceSpeed { Id = 0, Name = $"CPU (built-in engine, {NativeKernels.CpuPath(_r.Mode, actualOnly: true)}, {_cpuThreads} threads)", Type = "CPU",
                     Speed = CpuIdle() || _order.Dictionary is not null && !_cpuHashing ? 0 : CpuSpeed });
                 st = new HashcatStatus
@@ -761,6 +771,8 @@ public sealed class HybridRunner
                     ProgressTotal = _n * _a,
                     ResumedFrom = _resumedFrom,
                     RestorePoint = _lo,
+                    Candidate = gpuRecent && _gpuCandidate is not null ? _gpuCandidate
+                        : _cpuCandidate is not null && !CpuIdle() ? HashcatStatus.CandidateText(_cpuCandidate) : null,
                     TimeStart = _started,
                     TotalHashes = 1,
                     Devices = devices,
@@ -950,7 +962,7 @@ public sealed class HybridRunner
                     }
                     Interlocked.Add(ref done, end - begin);
                     Interlocked.Add(ref hashed, end - begin);
-                    lock (_lock) { _batchDone = done; _cpuHashed += end - begin; }
+                    lock (_lock) { _batchDone = done; _cpuHashed += end - begin; _cpuCandidate = candidates[end - 1]; }
                 }
             });
             // In-flight groups finish before saving. All claimed ordinals are complete, with no holes to replay.
@@ -1039,7 +1051,7 @@ public sealed class HybridRunner
                     Confirm = _r.ConfirmPassword,
                     Rejected = pw => _owner.FalsePositives.Rejected(pw.Length, "the built-in CPU engine"),
                 };
-                engine.Progress += p => { lock (_lock) _batchDone = boxBefore + p.Done; };
+                engine.Progress += p => { lock (_lock) { _batchDone = boxBefore + p.Done; if (p.Candidate is not null) _cpuCandidate = p.Candidate; } };
                 var resumeAt = b == box0 && prefix0 > 0 ? new NativeResumePoint { Length = _len, PrefixIndex = prefix0 } : null;
                 lock (_lock) { _box = b; _boxPrefix = prefix0; _cpuThreads = threads; }
                 var res = engine.Run(resumeAt, stop);

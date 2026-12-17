@@ -84,6 +84,7 @@ public sealed class NativeRunner
                 TimeStart = new DateTimeOffset(p.Started).ToUnixTimeSeconds(),   // per length, as progress is per length
                 TotalHashes = 1,
                 Devices = [new DeviceSpeed { Id = 0, Name = $"CPU (built-in engine, {NativeKernels.CpuPath(r.Mode, actualOnly: true)}, {threads} threads)", Type = "CPU", Speed = p.Speed }],
+                Candidate = p.Candidate is { } c ? HashcatStatus.CandidateText(c) : null,
             };
             StatusReceived?.Invoke(last);
         };

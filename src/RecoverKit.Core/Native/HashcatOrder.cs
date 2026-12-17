@@ -117,6 +117,41 @@ public sealed class HashcatOrder
         return pw;
     }
 
+    /// <summary>
+    /// A candidate hashcat tests at amplifier step <paramref name="step"/> of base word <paramref name="baseWord"/>, for the
+    /// live view. The base word part is exact. How a step maps to the amplifier characters depends on the device's kernel:
+    /// hashcat 8 on an Apple GPU ran the last amplifier position fastest (this order), the Intel CPU OpenCL runtime the first
+    /// (the order of <see cref="Candidate"/>). Either way the candidate belongs to the chunk hashcat is working on, tested
+    /// a moment before or after the reported step.
+    /// </summary>
+    public byte[] KernelCandidate(long step, long baseWord)
+    {
+        var pw = Candidate(0, baseWord);
+        for (int i = AmplifierPositions - 1; i >= 0; i--)
+        {
+            var p = Positions[i];
+            pw[i] = p[step % p.Length];
+            step /= p.Length;
+        }
+        return pw;
+    }
+
+    /// <summary>
+    /// Where a hashcat run over base words [<paramref name="skip"/>, <paramref name="end"/>) is, from its status: the base
+    /// word at its restore point and the amplifier step its progress has reached there. hashcat works on a chunk of base
+    /// words from the restore point and runs the amplifier over the whole chunk; the chunk size is not reported, so the
+    /// rest of the range stands in for it. That makes the step a lower bound: the candidate was tested, at most a moment
+    /// ago. Progress counts from <paramref name="skip"/>; the restore point is absolute. Null when the status does not fit
+    /// the range.
+    /// </summary>
+    public static (long BaseWord, long Step)? Position(long skip, long end, long amplifier, long restorePoint, long progressDone)
+    {
+        if (amplifier <= 0 || restorePoint < skip || restorePoint >= end || progressDone < 0) return null;
+        long inChunk = progressDone - (restorePoint - skip) * amplifier;
+        long step = inChunk <= 0 ? 0 : Math.Min(amplifier - 1, inChunk / (end - restorePoint));
+        return (restorePoint, step);
+    }
+
     /// <summary>The base word that contains <paramref name="password"/> (which must fit the mask).</summary>
     public long BaseWordOf(ReadOnlySpan<byte> password)
     {
