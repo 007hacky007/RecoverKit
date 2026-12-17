@@ -257,7 +257,10 @@ public static class ZipExtractor
         return new ZipStayTarget { Entries = entries };
     }
 
-    private const int WinZipAesHashcatMaxBody = 4096;
+    // Hashcat reads hash lines into a 16 MiB buffer (HCBUFSIZ_LARGE); 4 MiB of encrypted body (~8 MiB hex)
+    // stays safely under that limit and avoids "Separator unmatched" / line-truncation errors. Larger entries
+    // are verified on the built-in CPU engine because hashcat -m 13600 requires the full body for HMAC checks.
+    internal const int WinZipAesHashcatMaxBody = 4 * 1024 * 1024;
 
     private static HashTarget WinZipAes(Stream s, ZipEntry e, long delta, Detection d)
     {
@@ -293,6 +296,9 @@ public static class ZipExtractor
             FullHashLines = oversized ? fullLine : null,
             ConfirmPassword = confirm,
             Speed = SpeedClass.Medium,
+            Notes = oversized
+                ? "This encrypted entry is larger than hashcat's hash line limit; RecoverKit checks passwords on the processor without the graphics card."
+                : null,
         };
     }
 

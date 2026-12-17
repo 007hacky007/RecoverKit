@@ -1,4 +1,3 @@
-using System.Text.Json;
 using System.Collections.Concurrent;
 using RecoverKit.Core.Attacks;
 using RecoverKit.Core.Hashcat;
@@ -45,11 +44,7 @@ public static class MatchedSpeedProbe
     internal static RunRequest CreateRequest(int mode, Settings settings, IReadOnlyList<BackendDevice> devices,
         string directory, TimeSpan duration, bool optimized)
     {
-        var copy = JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(settings))!;
-        copy.PerformanceChoice = settings.PerformanceChoice;
-        copy.CpuPerformanceChoice = settings.CpuPerformanceChoice;
-        copy.GpuPerformanceChoice = settings.GpuPerformanceChoice;
-        copy.ZipGpuPerformanceChoice = settings.ZipGpuPerformanceChoice;
+        var copy = settings.Clone();
         copy.DontUsePasswordCache = true;
         copy.SessionsDir = directory;
         var attack = new PreparedAttack { Description = "Synthetic matched speed measurement" };
@@ -72,11 +67,7 @@ public static class MatchedSpeedProbe
         string directory, TimeSpan duration, bool optimized)
     {
         if (string.IsNullOrEmpty(info.ExampleHash) || info.BenchmarkMask is null) return null;
-        var copy = JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(settings))!;
-        copy.PerformanceChoice = settings.PerformanceChoice;
-        copy.CpuPerformanceChoice = settings.CpuPerformanceChoice;
-        copy.GpuPerformanceChoice = settings.GpuPerformanceChoice;
-        copy.ZipGpuPerformanceChoice = settings.ZipGpuPerformanceChoice;
+        var copy = settings.Clone();
         copy.DontUsePasswordCache = true;
         copy.SessionsDir = directory;
         var attack = new PreparedAttack { Description = "Guarded timed attack on hashcat's example hash" };

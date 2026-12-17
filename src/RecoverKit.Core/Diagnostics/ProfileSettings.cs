@@ -1,5 +1,4 @@
 using RecoverKit.Core.Native.Kernels;
-using System.Text.Json;
 using RecoverKit.Core.Hashcat;
 using RecoverKit.Core.Native;
 
@@ -42,17 +41,11 @@ public static class ProfileSettings
 
     private static Settings Copy(Settings preferences)
     {
-        var copy = JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(preferences))!;
-        copy.SessionsDir = preferences.SessionsDir;
-        copy.KeyCachePath = preferences.KeyCachePath;
+        var copy = preferences.Clone();
         copy.SpeedByMode = preferences.SpeedByMode;
         copy.GpuSpeedByMode = preferences.GpuSpeedByMode;
         copy.CpuSpeedByMode = preferences.CpuSpeedByMode;
         copy.GpuStartupByMode = preferences.GpuStartupByMode;
-        copy.PerformanceChoice = preferences.PerformanceChoice;
-        copy.CpuPerformanceChoice = preferences.CpuPerformanceChoice;
-        copy.GpuPerformanceChoice = preferences.GpuPerformanceChoice;
-        copy.ZipGpuPerformanceChoice = preferences.ZipGpuPerformanceChoice;
         return copy;
     }
 

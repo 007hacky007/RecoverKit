@@ -16,11 +16,10 @@ namespace RecoverKit.Tests;
 [Collection("NativeFeatures")]   // one hashcat at a time: GPU tests must not run in parallel
 public class OptimizedDictionarySlowTests(ITestOutputHelper output)
 {
-    [Fact]
+    [HashcatFact(PrivateCopy = true)]
     public async Task RuleBoundsCoverRealHashcatOutput()
     {
         string? configured = Environment.GetEnvironmentVariable("RECOVERKIT_TEST_HASHCAT");
-        if (string.IsNullOrEmpty(configured)) { output.WriteLine("Not run: set RECOVERKIT_TEST_HASHCAT to a private hashcat copy."); return; }
         var tool = HashcatTool.Locate(configured);
         Assert.NotNull(tool);
         string dir = Directory.CreateTempSubdirectory("rk-opt-rules").FullName;
@@ -42,14 +41,13 @@ public class OptimizedDictionarySlowTests(ITestOutputHelper output)
         finally { Directory.Delete(dir, true); }
     }
 
-    [Theory]
+    [HashcatTheory(PrivateCopy = true)]
     [InlineData(1)]
     [InlineData(6)]
     [InlineData(7)]
     public async Task CombinationsAndHybridDictionariesMatchPure(int attackMode)
     {
         string? configured = Environment.GetEnvironmentVariable("RECOVERKIT_TEST_HASHCAT");
-        if (string.IsNullOrEmpty(configured)) { output.WriteLine("Not run: set RECOVERKIT_TEST_HASHCAT to a private hashcat copy."); return; }
         var tool = HashcatTool.Locate(configured);
         Assert.NotNull(tool);
         var devices = await tool.DevicesAsync();
@@ -79,7 +77,7 @@ public class OptimizedDictionarySlowTests(ITestOutputHelper output)
         finally { Directory.Delete(dir, true); }
     }
 
-    [Theory]
+    [HashcatTheory(PrivateCopy = true)]
     [InlineData("dictionary-test", null, true)]
     [InlineData("dictionary-test", "$1", true)]
     [InlineData("123456789012345678901", ":", false)]
@@ -89,7 +87,6 @@ public class OptimizedDictionarySlowTests(ITestOutputHelper output)
     public async Task Rar3MatchesPureIncludingOverLimitWordsAndRules(string word, string? rule, bool expectedOptimized)
     {
         string? configured = Environment.GetEnvironmentVariable("RECOVERKIT_TEST_HASHCAT");
-        if (string.IsNullOrEmpty(configured)) { output.WriteLine("Not run: set RECOVERKIT_TEST_HASHCAT to a private hashcat copy."); return; }
         var tool = HashcatTool.Locate(configured);
         Assert.NotNull(tool);
         var devices = await tool.DevicesAsync();

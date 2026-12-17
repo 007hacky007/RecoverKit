@@ -112,7 +112,9 @@ public sealed class NativeRunner
         {
             case NativeOutcome.Found:
             {
-                var pw = await RecordFoundAsync(s, MatchedHashLine(kernel, hashLine, result.Password!), result.Password!, r.Mode is 9400 or 9500 or 9600 || r.ConfirmPassword is not null ? r.PasswordCachePath ?? s.PotfilePath : null);
+                string cacheLine = r.Mode == 13600 && (r.CacheHashFile ?? r.HashFile) is { Length: > 0 } hf && File.Exists(hf)
+                    && PasswordConfirmation.FirstHashLine(hf) is { } fl ? fl : MatchedHashLine(kernel, hashLine, result.Password!);
+                var pw = await RecordFoundAsync(s, cacheLine, result.Password!, r.Mode is 9400 or 9500 or 9600 || r.ConfirmPassword is not null ? r.PasswordCachePath ?? s.PotfilePath : null);
                 TryDelete(restoreFile);
                 return new RunResult { Outcome = RunOutcome.Cracked, ExitCode = 0, Passwords = [pw], LastStatus = last };
             }

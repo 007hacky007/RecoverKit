@@ -56,7 +56,7 @@ public sealed class DictionarySplitSlowTests(ITestOutputHelper output) : IDispos
         return candidates;
     }
 
-    [Theory]
+    [HashcatTheory(PrivateCopy = true)]
     [InlineData(":\n", null)]
     [InlineData(":\n$1\n", null)]
     [InlineData("]\n$1 ]\n] $1\n", null)]
@@ -65,7 +65,7 @@ public sealed class DictionarySplitSlowTests(ITestOutputHelper output) : IDispos
     public async Task GuaranteedOptimizedInputsAndPureTailHaveTheSameUnionAsPure(string firstRules, string? secondRules)
     {
         var tool = Tool();
-        if (tool is null) return;
+        Assert.NotNull(tool);
         string words = Path.Combine(_dir, "words.txt"), safe = Path.Combine(_dir, "safe.txt");
         string[] edge = ["", new string('d', 15), new string('a', 19), new string('b', 20), new string('c', 21),
             new string('é', 9) + "a", new string('é', 10), new string('é', 10) + "a"];
@@ -104,11 +104,11 @@ public sealed class DictionarySplitSlowTests(ITestOutputHelper output) : IDispos
         output.WriteLine($"pure and pass union: {pure.Count} distinct candidates, threshold {a.Threshold}, tail {b.Words} words");
     }
 
-    [Fact]
+    [HashcatFact(PrivateCopy = true)]
     public async Task EscapedRuleOperandsStayPureAndKeepTheirActualGrowth()
     {
         var tool = Tool();
-        if (tool is null) return;
+        Assert.NotNull(tool);
         string words = Path.Combine(_dir, "escaped.txt"), rules = Path.Combine(_dir, "escaped.rule");
         string word = new('a', 19);
         File.WriteAllText(words, word + "\n");
@@ -127,11 +127,11 @@ public sealed class DictionarySplitSlowTests(ITestOutputHelper output) : IDispos
         output.WriteLine("Escaped append followed by doubling produces 40 bytes from 19 bytes; the full attack remains pure.");
     }
 
-    [Fact]
+    [HashcatFact(PrivateCopy = true)]
     public async Task OverLimitRuleOutputIsCoveredEvenIfOptimizedDropsOrTruncatesIt()
     {
         var tool = Tool();
-        if (tool is null) return;
+        Assert.NotNull(tool);
         var devices = await tool.DevicesAsync();
         string prefix = new('g', 20), password = prefix + "1";
         string hash = Path.Combine(_dir, "target.hash"), words = Path.Combine(_dir, "words.txt"), rules = Path.Combine(_dir, "test.rule");
@@ -163,11 +163,11 @@ public sealed class DictionarySplitSlowTests(ITestOutputHelper output) : IDispos
         return (words, rules);
     }
 
-    [Fact]
+    [HashcatFact(PrivateCopy = true)]
     public async Task ShippedBest66FindsACappedThenDuplicatedPasswordInPassA()
     {
         var tool = Tool();
-        if (tool is null) return;
+        Assert.NotNull(tool);
         var devices = await tool.DevicesAsync();
         string words = Path.Combine(_dir, "best66.txt"), rules = Path.Combine(tool.Directory, "rules", "best66.rule");
         File.WriteAllLines(words, Enumerable.Repeat("short", 200).Concat(["abcdefghij", new string('x', 21)]));
@@ -191,14 +191,14 @@ public sealed class DictionarySplitSlowTests(ITestOutputHelper output) : IDispos
         }
     }
 
-    [Theory]
+    [HashcatTheory(PrivateCopy = true)]
     [InlineData("w0123456", 0)]
     [InlineData("xxxxxxxxxxxxxxxxxxxxx", 1)]
     [InlineData("gggggggggggggggggggg1", 1)]
     public async Task RealShapedDictionaryFindsEachPasswordInTheExpectedPass(string password, int expectedPass)
     {
         var tool = Tool();
-        if (tool is null) return;
+        Assert.NotNull(tool);
         var devices = await tool.DevicesAsync();
         var (words, rules) = LargeDictionary();
         var spec = new AttackSpec { Kind = AttackKind.Dictionary, Rules = RulesPreset.CustomFile, RulesFile = rules };
@@ -222,14 +222,14 @@ public sealed class DictionarySplitSlowTests(ITestOutputHelper output) : IDispos
         }
     }
 
-    [Theory]
+    [HashcatTheory(PrivateCopy = true)]
     [InlineData(1)]
     [InlineData(2)]
     [InlineData(3)]
     public async Task PureAndSplitTimingPair(int repeat)
     {
         var tool = Tool();
-        if (tool is null) return;
+        Assert.NotNull(tool);
         var devices = await tool.DevicesAsync();
         var (words, rules) = LargeDictionary();
         var spec = new AttackSpec { Kind = AttackKind.Dictionary, Rules = RulesPreset.CustomFile, RulesFile = rules };

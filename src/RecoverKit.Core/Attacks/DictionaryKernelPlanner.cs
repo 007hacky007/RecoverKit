@@ -50,9 +50,14 @@ internal sealed class StepOriginTracker(IReadOnlyList<int> inputOrigins, int inp
 
 internal static class DictionaryKernelPlanner
 {
-    public static async Task PrepareSessionAsync(SessionState state, HashTarget target, HashcatTool tool, Settings settings,
+    public static async Task PrepareSessionAsync(SessionState state, HashTarget target, HashcatTool? tool, Settings settings,
         IReadOnlyList<BackendDevice>? devices, PlannerContext context, Action<string>? log, CancellationToken ct)
     {
+        if (tool is null || target.FullHashLines is not null)
+        {
+            state.DictionaryPlanPending = false;
+            return;
+        }
         if (state.DictionaryPlanPending)
         {
             var steps = new List<AttackSpec>();

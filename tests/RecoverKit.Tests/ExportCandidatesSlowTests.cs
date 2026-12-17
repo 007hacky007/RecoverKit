@@ -26,11 +26,11 @@ public sealed class ExportCandidatesSlowTests(ITestOutputHelper output)
         Assert.Equal("ucrtbase.dll", HashcatMaskOrder.ImportedCrt(exe));
     }
 
-    [Fact]
+    [HashcatFact(PrivateCopy = true)]
     public async Task DictionariesMatchHashcatIncludingBytesAndLengthLimits()
     {
         var tool = Tool();
-        if (tool is null) return;
+        Assert.NotNull(tool);
         string dir = Directory.CreateTempSubdirectory("rk-export-dictionaries").FullName;
         try
         {
@@ -64,11 +64,11 @@ public sealed class ExportCandidatesSlowTests(ITestOutputHelper output)
         finally { Directory.Delete(dir, true); }
     }
 
-    [Fact]
+    [HashcatFact(PrivateCopy = true)]
     public async Task MasksMatchHashcatIncludingCharsetOrderAndIncrement()
     {
         var tool = Tool();
-        if (tool is null) return;
+        Assert.NotNull(tool);
         string dir = Directory.CreateTempSubdirectory("rk-export-masks").FullName;
         try
         {
@@ -105,11 +105,11 @@ public sealed class ExportCandidatesSlowTests(ITestOutputHelper output)
         finally { Directory.Delete(dir, true); }
     }
 
-    [Fact]
+    [HashcatFact(PrivateCopy = true)]
     public async Task CombinatorsMatchHashcatIncludingLoopOrderAndTruncation()
     {
         var tool = Tool();
-        if (tool is null) return;
+        Assert.NotNull(tool);
         string dir = Directory.CreateTempSubdirectory("rk-export-combinators").FullName;
         try
         {
@@ -141,11 +141,11 @@ public sealed class ExportCandidatesSlowTests(ITestOutputHelper output)
         finally { Directory.Delete(dir, true); }
     }
 
-    [Fact]
+    [HashcatFact(PrivateCopy = true)]
     public async Task LargeCombinatorKeepsHashcatsDeviceTunedOrder()
     {
         var tool = Tool();
-        if (tool is null) return;
+        Assert.NotNull(tool);
         string dir = Directory.CreateTempSubdirectory("rk-export-large-combinator").FullName;
         try
         {
@@ -204,11 +204,11 @@ public sealed class ExportCandidatesSlowTests(ITestOutputHelper output)
         finally { Directory.Delete(dir, true); }
     }
 
-    [Fact]
+    [HashcatFact(PrivateCopy = true)]
     public async Task EmptyFilesKeepHashcatFailureHandling()
     {
         var tool = Tool();
-        if (tool is null) return;
+        Assert.NotNull(tool);
         string dir = Directory.CreateTempSubdirectory("rk-export-empty").FullName;
         try
         {

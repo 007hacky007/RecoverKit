@@ -29,7 +29,7 @@ public class HybridHashcatTests
         return $"sha256:1000:{Convert.ToBase64String(salt)}:{Convert.ToBase64String(dk)}";
     }
 
-    [Theory]
+    [HashcatTheory]
     [InlineData(0, "?1?l?d?1", 1)]             // fast mode, short mask: one amplifier position
     [InlineData(0, "?l?l?d?1?d?l?1", 3)]       // fast mode, long mask: three
     [InlineData(70, "?l?d?1?l?d?d", 2)]        // md5(utf16le($pass)): hashcat counts UTF-16 positions
@@ -37,7 +37,7 @@ public class HybridHashcatTests
     public async Task SkipAndLimitCrackExactlyTheBaseWordRange(int mode, string mask, int amplifier)
     {
         var tool = Tool();
-        if (tool is null) return;
+        Assert.NotNull(tool);
         var space = MaskSpace.FromHashcatArgs(["-a", "3", "-1", "xa7", mask])!;
         int len = space.MaxLength;
         var sorted = HashcatOrder.SortedPositions(space, len);

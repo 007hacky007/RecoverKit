@@ -239,6 +239,37 @@ public sealed partial class FolderQueue
     /// <summary>Start of <see cref="Detection.Message"/> when FormatDetector could not open the file.</summary>
     internal const string CannotOpenPrefix = "Cannot open file: ";
 
+    /// <summary>
+    /// Sets files that ended without a password (NotFound, AlreadyTried) back to Pending when the file's target is no longer the
+    /// one they were attacked as (<see cref="FolderItem.FileKey"/> differs from <see cref="SessionState.KeyFor"/> of the target
+    /// <paramref name="detect"/> gives now): the file was replaced, or RecoverKit now checks it differently (1.12.0 gave hashcat
+    /// only a placeholder for WinZip AES entries over 4 KiB, which could never match). A file that cannot be read or has no
+    /// target any more keeps its state. When any file is reset, the run moves back to the first pending file. Returns the reset
+    /// files.
+    /// </summary>
+    public IReadOnlyList<FolderItem> ResetChangedTargets(Func<string, HashTarget?> detect, CancellationToken ct = default)
+    {
+        var reset = new List<FolderItem>();
+        foreach (var item in Items)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (item.State is not (FolderItemState.NotFound or FolderItemState.AlreadyTried) || item.FileKey is null) continue;
+            HashTarget? target;
+            try { target = detect(item.Path); }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { continue; }
+            if (target is null) continue;
+            string key = SessionState.KeyFor(target);
+            if (string.Equals(key, item.FileKey, StringComparison.Ordinal)) continue;
+            item.State = FolderItemState.Pending;
+            item.Message = null;
+            item.FileKey = key;
+            item.Format = target.FormatName;
+            reset.Add(item);
+        }
+        if (reset.Count > 0) FolderBatcher.AdvancePositionToNextPending(this, 0);
+        return reset;
+    }
+
     /// <summary>The first pending file at or after <see cref="Position"/>, or null when none is left.</summary>
     public FolderItem? Next()
     {

@@ -314,11 +314,18 @@ public sealed partial class MainWindow
         var scenarios = LoadScenarios();
         if (queue.Choice is not (FolderPlan.Automatic or FolderPlan.Custom) && scenarios.All(s => s.Name != queue.Choice))
             Log(LogKind.Warning, $"Scenario \"{queue.Choice}\" no longer exists; using each file's default scenario.");
+        // A continued run: files that ended without a password for a target they no longer have are attacked again.
+        var again = await Task.Run(() => queue.ResetChangedTargets(p => FormatDetector.Detect(p).Target));
+        foreach (var r in again)
+            Log(LogKind.Info, $"{Path.GetFileName(r.Path)}: the file changed or is checked differently since it was tried; it is attacked again.");
+        if (again.Count > 0) UpdateFolderStrip();
         SaveFolderQueue(queue);
 
         bool environmentError = false, stopped = false, repeated = false, failed = false;
         string? lastError = null;
         string? previousError = null;   // error of the previous attacked file, when it ended with one
+        var neverBatch = new HashSet<string>(StringComparer.Ordinal);   // files found not batchable in this run, so they are not detected again
+        var batchOffModes = new HashSet<int>();   // hashcat modes a batch failed on in this run
         (PowerLimitSession? Session, bool Cancelled) power = (null, false);
         var timer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => OnFolderTimer());
         try
@@ -394,115 +401,127 @@ public sealed partial class MainWindow
                 bool resume = saved is not null && FolderPlan.CanResume(saved.Steps, steps, plan?.Skipped.Select(x => x.Step).ToList() ?? []);
                 if (saved is not null && !resume) Log(LogKind.Info, "An interrupted attack of this file used other steps; starting the folder's steps.");
 
-                // Group other pending files with the same hashcat mode so hashcat attacks them in a single pass.
-                var batch = new List<(FolderItem Item, Detection Det, HashTarget Target)> { (item, det, target) };
-                if (!resume && !_settings.DontUsePasswordCache && CanBatch(target))
+                if (!resume && plan is { AllSkipped: true })
                 {
+                    LogRepeatPlan(plan, steps.Count);
+                    Log(LogKind.Warning, HistoryText.AllTriedLine);
+                    item.State = FolderItemState.AlreadyTried;
+                    item.Message = "Every attack already failed on this file";
+                    FolderBatcher.AdvancePositionToNextPending(queue, queue.Items.IndexOf(item));
+                    previousError = null;
+                    SaveFolderQueue(queue);
+                    UpdateFolderStrip();
+                    continue;
+                }
+
+                // Group other pending files with the same hashcat mode so hashcat attacks them in a single pass. Not with a time
+                // limit (it is charged to one file) and not for a mode a batch already failed on in this run.
+                var batch = new List<(FolderItem Item, Detection Det, HashTarget Target)> { (item, det, target) };
+                if (!resume && !_settings.DontUsePasswordCache && queue.TimeLimit is null
+                    && FolderBatcher.CanBatch(target) && !batchOffModes.Contains(target.Modes[0])
+                    && (plan is null || plan.Skipped.Count == 0))
+                {
+                    var batcher = new FolderBatcher(target);
+                    bool? currentCached = null;
                     int curIdx = queue.Items.IndexOf(item);
-                    for (int bi = curIdx + 1; bi < queue.Items.Count && batch.Count < 64; bi++)
+                    for (int bi = curIdx + 1; bi < queue.Items.Count && batch.Count < MaxBatchFiles; bi++)
                     {
                         var other = queue.Items[bi];
-                        if (other.State != FolderItemState.Pending) continue;
+                        if (other.State != FolderItemState.Pending || neverBatch.Contains(other.Path)) continue;
+                        if (!string.Equals(other.Format, target.FormatName, StringComparison.Ordinal)) continue;
                         Detection otherDet;
                         try { otherDet = await Task.Run(() => FormatDetector.Detect(other.Path)); }
-                        catch (Exception ex) when (ex is not OutOfMemoryException) { continue; }
-                        if (otherDet.Target is not { } otherTarget || !CanBatch(otherTarget)) continue;
-                        if (otherTarget.FormatId != target.FormatId || otherTarget.Modes[0] != target.Modes[0]) continue;
-                        if (SessionState.Load(_settings, otherTarget) is not null) continue;
-                        other.FileKey = SessionState.KeyFor(otherTarget);
+                        catch (Exception ex) when (ex is not OutOfMemoryException) { neverBatch.Add(other.Path); continue; }
+                        if (otherDet.Target is not { } otherTarget || !FolderBatcher.CanBatch(otherTarget)) { neverBatch.Add(other.Path); continue; }
+                        if (!FolderBatcher.CanPair(target, otherTarget)) continue;
+                        if (SessionState.Load(_settings, otherTarget) is not null) { neverBatch.Add(other.Path); continue; }
+                        string otherKey = SessionState.KeyFor(otherTarget);
+                        if (_settings.KeepHistory && !queue.RepeatFailed && _history.Exhausted(otherKey).Count > 0) { neverBatch.Add(other.Path); continue; }
+                        // The cheap salt check first: it needs no hashcat call. A file that shares a salt may fit a later batch.
+                        if (!batcher.CanAdd(otherTarget)) continue;
+                        // A cached password finishes a file on its own (FoundInCache); it must not be part of a batch.
+                        currentCached ??= await LookupPotfilePasswordAsync(target) is not null;
+                        if (currentCached == true) break;
+                        if (await LookupPotfilePasswordAsync(otherTarget) is not null) { neverBatch.Add(other.Path); continue; }
+                        if (!batcher.TryAdd(otherTarget)) continue;
+                        other.FileKey = otherKey;
                         other.Format = otherTarget.FormatName;
                         batch.Add((other, otherDet, otherTarget));
                     }
-                }
-                if (batch.Count > 1)
-                {
-                    var batchTarget = new HashTarget
+                    if (batch.Count > 1)
                     {
-                        FormatId = target.FormatId,
-                        FormatName = $"{target.FormatName} ({batch.Count} files)",
-                        Protection = target.Protection,
-                        Modes = target.Modes,
-                        HashLines = string.Join("\n", batch.Select(b => b.Target.HashLines.Trim())),
-                        Speed = target.Speed,
-                        MaxPasswordLength = target.MaxPasswordLength,
-                        Utf16Password = target.Utf16Password,
-                    };
-                    _current = new Detection { FilePath = det.FilePath, TypeName = det.TypeName, Target = batchTarget };
-                    Log(LogKind.Info, $"Batching {batch.Count} {target.FormatName} files together (mode {target.Modes[0]}): " +
-                        string.Join(", ", batch.Select(b => Path.GetFileName(b.Item.Path))));
+                        var batchTarget = batcher.BuildTarget(batch.Count);
+                        _current = new Detection { FilePath = det.FilePath, TypeName = det.TypeName, Target = batchTarget };
+                        Log(LogKind.Info, $"Batching {batch.Count} {target.FormatName} files together (mode {target.Modes[0]}): " +
+                            string.Join(", ", batch.Select(b => Path.GetFileName(b.Item.Path))));
 
-                    SessionResult batchResult;
-                    try { batchResult = await RunAsync(steps, null, FolderBadge(queue, batchTarget, scenarios), unattended: true, skipped: null); }
-                    catch (OperationCanceledException) when (_folderStop || _closeConfirmed)
-                    {
-                        ChargeFolderClock();
-                        SaveFolderQueue(queue);
-                        stopped = true;
-                        break;
-                    }
-                    catch (OperationCanceledException) when (_folderSkip is not null)
-                    {
-                        ChargeFolderClock();
-                        string reason = TakeFolderSkip()!;
-                        foreach (var b in batch) SkipFolderItem(queue, b.Item, reason);
-                        previousError = null;
-                        continue;
-                    }
-                    catch (Exception ex) when (ex is not OutOfMemoryException)
-                    {
-                        DebugLog.Error("Folder batch run: attack failed", ex);
-                        Log(LogKind.Error, "The attack failed: " + ex.Message);
-                        lastError = ex.Message;
-                        environmentError = _runStartFailed || FolderQueue.IsEnvironmentError(ex.Message);
-                        failed = !environmentError;
-                        SaveFolderQueue(queue);
-                        break;
-                    }
-
-                    ChargeFolderClock();
-                    string? batchSkip = TakeFolderSkip();
-                    if (batchSkip is not null && batchResult.Outcome == SessionOutcome.Stopped && batchResult.Passwords.Count == 0)
-                    {
-                        foreach (var b in batch) SkipFolderItem(queue, b.Item, batchSkip);
-                        previousError = null;
-                        continue;
-                    }
-
-                    lastError = batchResult.Error;
-                    FolderPause batchPause = FolderPause.None;
-                    foreach (var b in batch)
-                    {
-                        string? foundPw = await LookupPotfilePasswordAsync(b.Target);
-                        SessionResult itemResult;
-                        if (foundPw is not null)
+                        // Every file gets the run in the history under its own key (see RunAsync), finished below.
+                        var members = batch.Select(b => (b.Target, b.Det.FilePath)).ToList();
+                        var recorders = new HistoryRecorder?[batch.Count];
+                        SessionResult batchResult;
+                        bool batchThrew = false;
+                        try { batchResult = await RunAsync(steps, null, FolderBadge(queue, batchTarget, scenarios), unattended: true, skipped: null, members, recorders); }
+                        catch (OperationCanceledException) when (_folderStop || _closeConfirmed || _folderSkip is not null)
                         {
-                            _folderPasswords[b.Item.Path] = foundPw;
-                            itemResult = new SessionResult { Outcome = SessionOutcome.Found, Passwords = [foundPw] };
+                            // Stopped or skipped while the attack was being set up.
+                            batchResult = new SessionResult { Outcome = SessionOutcome.Stopped };
                         }
-                        else if (batchResult.Outcome == SessionOutcome.Error)
+                        catch (Exception ex) when (ex is not OutOfMemoryException)
                         {
-                            itemResult = batchResult;
+                            DebugLog.Error("Folder batch run: attack failed", ex);
+                            batchResult = new SessionResult { Outcome = SessionOutcome.Error, Error = ex.Message };
+                            batchThrew = true;
                         }
-                        else if (batchResult.Outcome == SessionOutcome.Stopped)
+
+                        ChargeFolderClock();
+                        string? batchSkip = TakeFolderSkip();
+                        lastError = batchResult.Error;
+                        // Which file the passwords belong to is known only from the password cache, one hash at a time.
+                        var foundPasswords = new string?[batch.Count];
+                        // Always asked, whatever the outcome says: when only some hashes crack, hashcat exits as exhausted and the session
+                        // ends as NotFound with no passwords, yet the cracked hashes are in the cache. Skipped only when there is nothing to
+                        // read (the window closes, or hashcat never started).
+                        if (!_closeConfirmed && !(batchResult.Outcome == SessionOutcome.Error && _runStartFailed))
+                            for (int bi = 0; bi < batch.Count; bi++) foundPasswords[bi] = await LookupPotfilePasswordAsync(batch[bi].Target);
+                        var decision = FolderBatchReconciler.Reconcile(queue, batch.Select(b => b.Item).ToList(), batchResult, foundPasswords, batchSkip, _runStartFailed);
+                        for (int bi = 0; bi < batch.Count; bi++)
                         {
-                            itemResult = new SessionResult { Outcome = SessionOutcome.Stopped };
+                            if (foundPasswords[bi] is { } foundPassword) _folderPasswords[batch[bi].Item.Path] = foundPassword;
+                            // A batch that could not run together is no run of its files: the current one runs again on its own and
+                            // the others stay pending, so their rows would only repeat the batch's error. A found password is kept.
+                            if (decision.Next == FolderBatchNext.RunAlone && foundPasswords[bi] is null) recorders[bi]?.Discard();
+                            else recorders[bi]?.Finish(decision.MemberResults[bi]);
+                        }
+                        SaveFolderQueue(queue);
+
+                        if (decision.Next == FolderBatchNext.Pause)
+                        {
+                            environmentError = true;
+                            // The pause message names the file the run stays at: not the current one when the batch found its password.
+                            if (item.State != FolderItemState.Pending && queue.Next() is { } stayAt) _folderCurrent = stayAt;
+                            if (batchThrew) Log(LogKind.Error, "The attack failed: " + batchResult.Error);
+                            break;
+                        }
+                        if (decision.Next == FolderBatchNext.Stop || _folderStop || _closeConfirmed) { stopped = true; break; }
+                        if (decision.Next == FolderBatchNext.RunAlone)
+                        {
+                            string why = batchResult.Outcome == SessionOutcome.Error ? batchResult.Error ?? "error"
+                                : batchResult.Outcome is SessionOutcome.Found or SessionOutcome.FoundInCache ? "the passwords could not be matched to the files"
+                                : "unexpected result " + batchResult.Outcome;
+                            Log(LogKind.Warning, $"Batch attack could not run together ({why}); running {Path.GetFileName(item.Path)} on its own.");
+                            batchOffModes.Add(target.Modes[0]);   // it would fail the same way for the next files
+                            _current = det;
+                            SetRunning(true);
                         }
                         else
                         {
-                            itemResult = new SessionResult { Outcome = SessionOutcome.NotFound };
+                            if (batchSkip is not null && item.State == FolderItemState.Skipped) SkipFolderItem(queue, item, batchSkip);
+                            previousError = null;
+                            SetRunning(true);
+                            UpdateFolderStrip();
+                            continue;
                         }
-                        var p = queue.Record(b.Item, itemResult, previousError, _runStartFailed);
-                        if (p != FolderPause.None) batchPause = p;
-                        previousError = itemResult.Outcome == SessionOutcome.Error ? itemResult.Error : null;
                     }
-                    environmentError = batchPause == FolderPause.Environment;
-                    repeated = batchPause == FolderPause.RepeatedError;
-                    SaveFolderQueue(queue);
-                    if (batchResult.Outcome == SessionOutcome.Stopped && batchSkip is null || _folderStop || _closeConfirmed) { stopped = true; break; }
-                    if (environmentError || repeated) break;
-                    SetRunning(true);
-                    UpdateFolderStrip();
-                    continue;
                 }
                 // On resume the saved steps run; only the skipped steps the interrupted attack did not include are skipped now.
                 IReadOnlyList<(AttackSpec Step, ExhaustedStep Earlier)>? skippedNow = plan is null ? null
@@ -511,17 +530,6 @@ public sealed partial class MainWindow
                 if (!resume && plan is not null)
                 {
                     LogRepeatPlan(plan, steps.Count);
-                    if (plan.AllSkipped)
-                    {
-                        Log(LogKind.Warning, HistoryText.AllTriedLine);
-                        item.State = FolderItemState.AlreadyTried;
-                        item.Message = "Every attack already failed on this file";
-                        queue.Position = queue.Items.IndexOf(item) + 1;
-                        previousError = null;
-                        SaveFolderQueue(queue);
-                        UpdateFolderStrip();
-                        continue;
-                    }
                     steps = plan.Kept.ToList();
                 }
                 SessionResult result;
@@ -633,16 +641,8 @@ public sealed partial class MainWindow
         }
     }
 
-    private static bool CanBatch(HashTarget t) =>
-        t.Modes.Count == 1
-        && t.SevenZipCpu is null
-        && t.Rar3File is null
-        && t.ZipPartial is null
-        && t.ZipCheckBytes is null
-        && t.StayZip is null
-        && t.VolumeCredentials is null
-        && (t.ConfirmPassword is null || t.Modes[0] is 9400 or 9500 or 9600)
-        && !t.HashLines.Trim().Contains('\n');
+    /// <summary>The most files one batch attack covers.</summary>
+    private const int MaxBatchFiles = 64;
 
     private async Task<string?> LookupPotfilePasswordAsync(HashTarget target)
     {

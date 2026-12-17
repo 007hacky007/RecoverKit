@@ -141,10 +141,7 @@ public sealed class HistoryRecorder
     /// <summary>Closes the running step by the outcome and stores the outcome; stops listening to the session.</summary>
     public void Finish(SessionResult result)
     {
-        _events.StepStarted -= OnStepStarted;
-        _events.StepSkipped -= OnStepSkipped;
-        _events.Status -= OnStatus;
-        _events.StepExhausted -= OnStepExhausted;
+        Detach();
         lock (_gate)
         {
             if (_finished) return;
@@ -165,6 +162,33 @@ public sealed class HistoryRecorder
             DateTime ended = _clock();
             Safe(() => _store.EndRun(_runId, result.Outcome, result.Error, result.Passwords.FirstOrDefault(), result.Key, ended));
         }
+    }
+
+    /// <summary>
+    /// Removes the run from the history with its steps and exhausted steps, as if it had never been recorded, and stops
+    /// listening to the session. For a folder batch member that gave no answer and is attacked again later. Does nothing
+    /// after <see cref="Finish"/>.
+    /// </summary>
+    public void Discard()
+    {
+        Detach();
+        lock (_gate)
+        {
+            if (_finished) return;
+            _finished = true;
+            _running = false;
+            _steps.Clear();
+            long id = _runId;
+            if (id != 0) Safe(() => _store.DeleteRun(id));
+        }
+    }
+
+    private void Detach()
+    {
+        _events.StepStarted -= OnStepStarted;
+        _events.StepSkipped -= OnStepSkipped;
+        _events.Status -= OnStatus;
+        _events.StepExhausted -= OnStepExhausted;
     }
 
     private void CloseRunning(StepResult result)

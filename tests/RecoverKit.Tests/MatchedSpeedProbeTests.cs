@@ -36,6 +36,41 @@ public class MatchedSpeedProbeTests
     }
 
     [Fact]
+    public void SettingsCopiesKeepThePathsAndChoicesThatAreNeverSaved()
+    {
+        using var t = new TempDir();
+        var choice = new PerformanceDecision { Domain = "gpu", Mode = 12500, Engine = "gpu" };
+        var settings = new Settings
+        {
+            PotfilePath = System.IO.Path.Combine(t.Path, "own.potfile"),
+            KeyCachePath = System.IO.Path.Combine(t.Path, "own-keys.cache"),
+            SessionsDir = t.Path,
+            PerformanceChoice = choice,
+            GpuPerformanceChoice = choice,
+        };
+
+        var clone = settings.Clone();
+        Assert.NotSame(settings, clone);
+        Assert.Equal(settings.PotfilePath, clone.PotfilePath);
+        Assert.Equal(settings.KeyCachePath, clone.KeyCachePath);
+        Assert.Equal(settings.SessionsDir, clone.SessionsDir);
+        Assert.Same(choice, clone.PerformanceChoice);
+        Assert.Same(choice, clone.GpuPerformanceChoice);
+        clone.DontUsePasswordCache = !settings.DontUsePasswordCache;
+        Assert.NotEqual(settings.DontUsePasswordCache, clone.DontUsePasswordCache);
+
+        // Every copy made for a run or a probe keeps them: none may fall back to the user's real password cache.
+        var probe = MatchedSpeedProbe.CreateRequest(12500, settings, [], "probe", TimeSpan.FromSeconds(8), true);
+        var example = MatchedSpeedProbe.CreateExampleRequest(11600, ExampleInfo(), settings, [], "probe", TimeSpan.FromSeconds(8), false);
+        var attack = ProfileSettings.ForAttack(settings, new PerformanceProfile(), [], 12500, 4, MatchedSpeedProbe.HashLine(12500));
+        foreach (var copy in new[] { probe.Settings, example!.Settings, attack })
+        {
+            Assert.Equal(settings.PotfilePath, copy.PotfilePath);
+            Assert.Equal(settings.KeyCachePath, copy.KeyCachePath);
+        }
+    }
+
+    [Fact]
     public void ProbeRequestKeepsGuardsAndIsolatesWritesWithoutChangingPreferences()
     {
         var settings = new Settings { GpuTempGuard = true, GpuTempLimit = 74, GpuDutyPercent = 25, DontUsePasswordCache = false };

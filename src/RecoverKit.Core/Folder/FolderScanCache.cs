@@ -27,7 +27,19 @@ internal sealed class FolderScanCache
         Converters = { new JsonStringEnumConverter() },
     };
 
-    public Dictionary<string, Entry> Entries { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly StringComparer PathComparer =
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    /// <summary>
+    /// Bump when what detection stores per file changes (the state, format name or file key of a target), so caches written by
+    /// another version are discarded instead of keeping stale entries. 2: oversized WinZip AES targets got their own file key.
+    /// </summary>
+    internal const int CurrentVersion = 2;
+
+    /// <summary>The <see cref="CurrentVersion"/> the cache was written with; 0 (absent) in caches of older versions.</summary>
+    public int Version { get; set; }
+
+    public Dictionary<string, Entry> Entries { get; set; } = new(PathComparer);
 
     public static string CachePathFor(string folder)
     {
@@ -44,10 +56,11 @@ internal sealed class FolderScanCache
             string path = CachePathFor(folder);
             if (!File.Exists(path)) return new();
             var loaded = JsonSerializer.Deserialize<FolderScanCache>(File.ReadAllText(path), Json);
-            if (loaded?.Entries is null) return new();
+            if (loaded?.Entries is null || loaded.Version != CurrentVersion) return new();
             return new FolderScanCache
             {
-                Entries = new Dictionary<string, Entry>(loaded.Entries, StringComparer.OrdinalIgnoreCase),
+                Version = CurrentVersion,
+                Entries = new Dictionary<string, Entry>(loaded.Entries, PathComparer),
             };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
@@ -62,6 +75,7 @@ internal sealed class FolderScanCache
         {
             string path = CachePathFor(folder);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            Version = CurrentVersion;
             File.WriteAllText(path, JsonSerializer.Serialize(this, Json));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)

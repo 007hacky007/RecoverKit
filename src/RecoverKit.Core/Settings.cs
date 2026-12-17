@@ -114,7 +114,7 @@ public sealed class Settings
 
     [JsonIgnore] public static string AppDataDir { get; } = InitAppData();
 
-    [JsonIgnore] public string PotfilePath => Path.Combine(AppDataDir, "recovered.potfile");
+    [JsonIgnore] public string PotfilePath { get; set; } = Path.Combine(AppDataDir, "recovered.potfile");
     [JsonIgnore] public string HistoryPath => Path.Combine(AppDataDir, "history.db");
     [JsonIgnore] public string VolumePasswordCacheDir => Directory.CreateDirectory(Path.Combine(AppDataDir, "volume-passwords")).FullName;
     [JsonIgnore] public string KeyCachePath { get; set; } = Path.Combine(AppDataDir, "keys.cache");
@@ -179,6 +179,24 @@ public sealed class Settings
         var tmp = FilePath + ".tmp";
         File.WriteAllText(tmp, JsonSerializer.Serialize(this, Json));
         File.Move(tmp, FilePath, overwrite: true);
+    }
+
+    /// <summary>
+    /// A separate copy of these settings: the saved preferences through a JSON round trip, plus the values that are never saved
+    /// ([JsonIgnore]) but may be set for this run, such as the password cache, key cache and sessions paths and the performance
+    /// choices. A copy that dropped them would read or write the user's real password cache instead of the one set here.
+    /// </summary>
+    public Settings Clone()
+    {
+        var copy = JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(this))!;
+        copy.PotfilePath = PotfilePath;
+        copy.KeyCachePath = KeyCachePath;
+        copy.SessionsDir = SessionsDir;
+        copy.PerformanceChoice = PerformanceChoice;
+        copy.CpuPerformanceChoice = CpuPerformanceChoice;
+        copy.GpuPerformanceChoice = GpuPerformanceChoice;
+        copy.ZipGpuPerformanceChoice = ZipGpuPerformanceChoice;
+        return copy;
     }
 
     public double SpeedFor(int mode, double fallback = 10000) => SpeedByMode.TryGetValue(mode, out var s) && s > 0 ? s : fallback;

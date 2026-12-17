@@ -3,6 +3,27 @@
 All notable changes to RecoverKit. Downloads are on the
 [releases page](https://github.com/007hacky007/RecoverKit/releases).
 
+## [Unreleased]
+
+### Fixed
+- Folder mode: a batch no longer fails with hashcat's "This hash-mode plugin cannot crack multiple
+  hashes with the same salt" (RAR 3 `-m 23800`, also RAR 5 and WinZip AES). Files that share a salt
+  go into separate passes, and identical hashes are attacked once.
+- Folder mode: "Skip file" during a batch skips only the current file; the other files go on. A
+  batch that cannot run together falls back to attacking the current file on its own, without an
+  error entry in the history for every file of the batch.
+- Folder mode: every file of a batch gets its own history entry, so the repeat check works per file.
+  A password found for some files of a batch is kept even when hashcat ends the batch as exhausted.
+  Batches are not formed with a per-file time limit or for files with steps that already failed.
+- WinZip AES entries up to 4 MiB go to hashcat with their full data. Larger entries are checked by
+  the built-in CPU engine only: in 1.12.0 the part of an attack that hashcat ran on an entry over
+  4 KiB could never match. Continuing a folder run saved by 1.12.0 attacks such files again when they
+  ended as not found or already tried, as it does for any file that changed since it was tried.
+- Candidate preview: samples spread over the whole keyspace (increment masks, the end of a wordlist,
+  rules at the end of a rule file) without repeats; UTF-16 wordlists are left to hashcat.
+- Folder scan results cached by an older version are scanned again, and on macOS and Linux file
+  names that differ only in case are kept apart.
+
 ## [1.12.0] - 2026-12-16
 
 ### Added

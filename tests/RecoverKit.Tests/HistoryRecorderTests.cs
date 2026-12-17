@@ -243,6 +243,67 @@ public sealed class HistoryRecorderTests : IDisposable
     }
 
     [Fact]
+    public void RecordersOfOneBatchRunEachKeepTheirOwnFileKeyPathAndExhaustedSteps()
+    {
+        var a = new HashTarget { FormatId = "RAR3", FormatName = "RAR 3.x archive", Protection = "x", Modes = [23800], HashLines = "$RAR3$*1*aa*1*" };
+        var b = new HashTarget { FormatId = "RAR3", FormatName = "RAR 3.x archive", Protection = "x", Modes = [23800], HashLines = "$RAR3$*1*bb*2*" };
+        string pathA = Path.Combine(_dir, "a.rar"), pathB = Path.Combine(_dir, "b.rar");
+        var store = Store;
+        var recorderA = HistoryRecorder.Attach(_events, new Settings(), store, a, pathA, true, null, Context, () => _now)!;
+        var recorderB = HistoryRecorder.Attach(_events, new Settings(), store, b, pathB, true, null, Context, () => _now)!;
+        var mask = new AttackSpec { Kind = AttackKind.Mask, HashcatMask = "?d?d?d" };
+        _events.Start(0, mask.Describe(), 1000);
+        _events.Exhaust(0, mask);
+        recorderA.Finish(new SessionResult { Outcome = SessionOutcome.Found, Passwords = ["pw"] });
+        recorderB.Finish(new SessionResult { Outcome = SessionOutcome.NotFound });
+
+        var runs = store.Runs();
+        Assert.Equal(2, runs.Count);
+        var runA = Assert.Single(store.Runs(fileKey: SessionState.KeyFor(a)));
+        var runB = Assert.Single(store.Runs(fileKey: SessionState.KeyFor(b)));
+        Assert.Equal(pathA, runA.FilePath);
+        Assert.Equal(SessionOutcome.Found, runA.Outcome);
+        Assert.Equal("pw", runA.Password);
+        Assert.Equal(pathB, runB.FilePath);
+        Assert.Equal(SessionOutcome.NotFound, runB.Outcome);
+        // The exhausted step is on record for each file, so the repeat check works per file.
+        Assert.Single(store.Exhausted(SessionState.KeyFor(a)));
+        Assert.Single(store.Exhausted(SessionState.KeyFor(b)));
+        var plan = RepeatCheck.Apply([mask], SessionState.KeyFor(b), store, Context, repeatFailed: false);
+        Assert.True(plan.AllSkipped);
+    }
+
+    [Fact]
+    public void DiscardRemovesTheRunWithItsStepsAndExhaustedRowsAndStopsListening()
+    {
+        var store = Store;
+        var kept = HistoryRecorder.Attach(_events, new Settings(), store, Target, FilePath, true, null, Context, () => _now)!;
+        var other = new HashTarget { FormatId = "RAR3", FormatName = "RAR 3.x archive", Protection = "x", Modes = [23800], HashLines = "$RAR3$*1*bb*2*" };
+        var discarded = HistoryRecorder.Attach(_events, new Settings(), store, other, Path.Combine(_dir, "b.rar"), true, null, Context, () => _now)!;
+        var mask = new AttackSpec { Kind = AttackKind.Mask, HashcatMask = "?d?d?d" };
+        _events.Start(0, mask.Describe(), 1000);
+        _events.Exhaust(0, mask);
+        Assert.Equal(2, store.Runs().Count);
+
+        discarded.Discard();
+        Assert.Empty(store.Runs(fileKey: SessionState.KeyFor(other)));
+        Assert.Empty(store.Exhausted(SessionState.KeyFor(other)));
+        // Events after the discard and a later Finish write nothing for it.
+        _events.Start(1, mask.Describe(), 1000);
+        _events.Exhaust(1, mask);
+        discarded.Finish(new SessionResult { Outcome = SessionOutcome.Error, Error = "x" });
+        Assert.Empty(store.Runs(fileKey: SessionState.KeyFor(other)));
+
+        // The other file's run is untouched; Discard after Finish keeps it.
+        kept.Finish(new SessionResult { Outcome = SessionOutcome.NotFound });
+        kept.Discard();
+        var run = Assert.Single(store.Runs());
+        Assert.Equal(SessionState.KeyFor(Target), run.FileKey);
+        Assert.Equal(SessionOutcome.NotFound, run.Outcome);
+        Assert.NotEmpty(store.Exhausted(SessionState.KeyFor(Target)));
+    }
+
+    [Fact]
     public void StepExhaustedWritesFingerprintRow()
     {
         Attach();

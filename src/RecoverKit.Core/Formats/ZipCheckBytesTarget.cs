@@ -1,4 +1,3 @@
-using System.Text.Json;
 using RecoverKit.Core.Diagnostics;
 using RecoverKit.Core.Hashcat;
 
@@ -30,7 +29,7 @@ public sealed record ZipCheckBytesTarget(string HashLines, Func<byte[], bool> Co
         if (keys.Length == 0) return [];
         string policy = PerformanceProfiles.PolicyFingerprint(settings, "zip");
         // Probes run the GPU alone; enabling the hybrid CPU does not change the measured device set.
-        var alternate = JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(settings))!;
+        var alternate = settings.Clone();
         alternate.HybridCpuGpu = !settings.HybridCpuGpu;
         string alternatePolicy = PerformanceProfiles.PolicyFingerprint(alternate, "zip");
         return profile.Decisions.Where(d => d.Domain is "zip" or "zip-filter"

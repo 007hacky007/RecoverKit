@@ -90,6 +90,9 @@ public sealed class SessionState
     {
         string identity = string.Join(',', t.Modes) + "|" + t.HashLines;
         if (t.VolumeCredentials is { } credentials) identity += "|" + credentials.Identity;
+        // Targets whose hash line is only a placeholder for hashcat (oversized WinZip AES) are checked on the CPU against the
+        // full line; they must not share a key with the history v1.12.0 recorded for the placeholder, which hashcat can never crack.
+        if (t.FullHashLines is not null) identity += "|cpu-full";
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))[..16].ToLowerInvariant();
     }
 
@@ -217,7 +220,8 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
         string hashFile = Path.Combine(settings.SessionsDir, key + ".hash");
         await File.WriteAllTextAsync(hashFile, target.HashLines.Replace("\r\n", "\n").TrimEnd() + "\n", new UTF8Encoding(false), ct);
 
-        if (resume is null && !settings.DontUsePasswordCache)
+        // Without hashcat (CPU-only targets such as an oversized WinZip AES entry) there is no --show to read the cache with.
+        if (resume is null && !settings.DontUsePasswordCache && tool is not null)
         {
             foreach (var mode in target.Modes)
             {
@@ -520,18 +524,21 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
                     || resumeDictionary
                     || runSettings.Strategy == DeviceStrategy.CpuOnly || Devices is not null && HashcatRunner.ActiveGpus(runSettings, Devices).Count == 0
                     || !checkBytes && (zipKernelsMissing = !HashcatKernels.EnsureFor(tool, mode, attackMode)));
+                bool oversizedAesCpu = target.FullHashLines is not null && mode == 13600;
+                bool cpuOnlyTarget = partialCpu || oversizedAesCpu;
                 var nativePlan = Native.NativeRunner.Plan(mode, target.CpuHashLines, attack, runSettings, Devices,
-                    ignoreGpu: partialCpu, credentials: target.VolumeCredentials, partial: target.ZipPartial);
-                bool cpuDictionary = partialCpu && runSettings.UseNativeCpuEngine
+                    ignoreGpu: cpuOnlyTarget, credentials: target.VolumeCredentials, partial: target.ZipPartial);
+                bool cpuDictionary = cpuOnlyTarget && runSettings.UseNativeCpuEngine
                     && string.IsNullOrWhiteSpace(runSettings.ExtraArguments) && Native.ZipDictionaryRunner.CanRun(attack);
-                if (partialCpu)
+                if (cpuOnlyTarget)
                 {
                     // The GPU kernels are the fast path for a large compressed entry; say why they are not used.
-                    string? why = zipKernelsMissing ? HashcatKernels.UnavailableReason(tool) : null;
+                    string? why = partialCpu && zipKernelsMissing ? HashcatKernels.UnavailableReason(tool) : null;
                     if (nativePlan is null && !cpuDictionary)
                     {
-                        const string needsCpu = "This large ZIP file needs the built-in CPU engine for this attack. Enable it in Preferences " +
-                                                "and use a brute-force, mask, or plain dictionary attack without rules or extra hashcat options.";
+                        string needsCpu = oversizedAesCpu
+                            ? "This large WinZip AES file exceeds hashcat's hash limit and needs the built-in CPU engine for this attack. Enable it in Preferences and use a brute-force, mask, or plain dictionary attack without rules or extra hashcat options."
+                            : "This large ZIP file needs the built-in CPU engine for this attack. Enable it in Preferences and use a brute-force, mask, or plain dictionary attack without rules or extra hashcat options.";
                         cpuOnlyReason ??= why is null ? needsCpu : why + " " + needsCpu;
                         stepsNeedingCpu++;
                         Log?.Invoke(LogKind.Warning, $"Step {si + 1}/{state.Steps.Count} skipped: {cpuOnlyReason}");
@@ -540,9 +547,11 @@ public sealed partial class RecoverySession(HashcatTool? hashcat, Settings setti
                         break;
                     }
                     if (why is not null && mi == startMode) Log?.Invoke(LogKind.Warning, why);
-                    Log?.Invoke(LogKind.Info, target.ZipPartial!.Method == 0
-                        ? "This large file is not compressed; using the built-in CPU engine so the password cannot be missed among header matches."
-                        : "RecoverKit's ZIP GPU kernels are unavailable for this attack; using the built-in CPU engine to check the whole file.");
+                    Log?.Invoke(LogKind.Info, oversizedAesCpu
+                        ? "This large WinZip AES entry exceeds hashcat's hash limit; using the built-in CPU engine."
+                        : target.ZipPartial!.Method == 0
+                            ? "This large file is not compressed; using the built-in CPU engine so the password cannot be missed among header matches."
+                            : "RecoverKit's ZIP GPU kernels are unavailable for this attack; using the built-in CPU engine to check the whole file.");
                 }
                 // With a GPU: hashcat on the GPUs and the built-in engine on the CPU, each on its own part.
                 bool resumeHybridDictionary = resume is { Restorable: true } && si == resume.StepIndex && mi == resume.ModeIndex

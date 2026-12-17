@@ -1247,9 +1247,13 @@ public sealed partial class MainWindow : Window
     /// Attacks the current file. <paramref name="unattended"/> (folder mode) shows no password-found window,
     /// copies nothing to the clipboard, does not open the Dependencies page and leaves the GPU power limit to the caller.
     /// <paramref name="skipped"/> are the steps the repeat check dropped; they are recorded in the run's history as Skipped.
+    /// <paramref name="batchMembers"/> (a folder batch): the files whose hashes the target holds. Each gets its own history run
+    /// under its own file key, put into <paramref name="batchRecorders"/> (parallel to it, null without history) for the caller to
+    /// finish once it knows how the run ended for each file.
     /// </summary>
     private async Task<SessionResult> RunAsync(IReadOnlyList<AttackSpec> steps, SessionState? resume, string? badge = null, bool unattended = false,
-        IReadOnlyList<(AttackSpec Step, ExhaustedStep Earlier)>? skipped = null)
+        IReadOnlyList<(AttackSpec Step, ExhaustedStep Earlier)>? skipped = null,
+        IReadOnlyList<(HashTarget Target, string FilePath)>? batchMembers = null, HistoryRecorder?[]? batchRecorders = null)
     {
         var det = _current!;
         var target = det.Target!;
@@ -1277,9 +1281,20 @@ public sealed partial class MainWindow : Window
         // The UI timer picks up the newest status (at most 8 times a second).
         session.Status += s => _latest = s;
         session.Thermal += e => Dispatcher.UIThread.Post(() => OnThermal(e));
-        var recorder = HistoryRecorder.Attach(session, _settings, _history, target, det.FilePath, folderMode: unattended, _devices);
-        if (recorder is not null)
-            foreach (var (step, earlier) in skipped ?? []) recorder.RecordSkipped(step, earlier);
+        HistoryRecorder? recorder = null;
+        if (batchMembers is not null && batchRecorders is not null)
+        {
+            // The batch target's own key means nothing to the history: every file gets the run under its own key.
+            for (int m = 0; m < batchMembers.Count && m < batchRecorders.Length; m++)
+                batchRecorders[m] = HistoryRecorder.Attach(session, _settings, _history, batchMembers[m].Target, batchMembers[m].FilePath,
+                    folderMode: unattended, _devices);
+        }
+        else
+        {
+            recorder = HistoryRecorder.Attach(session, _settings, _history, target, det.FilePath, folderMode: unattended, _devices);
+            if (recorder is not null)
+                foreach (var (step, earlier) in skipped ?? []) recorder.RecordSkipped(step, earlier);
+        }
 
         SessionResult result;
         var token = _cts.Token;

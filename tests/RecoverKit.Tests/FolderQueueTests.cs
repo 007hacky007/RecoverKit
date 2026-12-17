@@ -42,6 +42,52 @@ public sealed class FolderQueueTests : IDisposable
     };
 
     [Fact]
+    public void ResetChangedTargetsReopensOnlyUnfoundFilesWhoseTargetChanged()
+    {
+        var targets = new Dictionary<string, HashTarget?>
+        {
+            ["a"] = Target("A"), ["b"] = Target("B"), ["c"] = null, ["e"] = Target("E"), ["f"] = Target("F"), ["g"] = Target("G"),
+        };
+        HashTarget? Detect(string path) => path == "d" ? throw new IOException("unreadable") : targets[path];
+        var q = new FolderQueue
+        {
+            Folder = _dir,
+            Items =
+            [
+                new() { Path = "a", State = FolderItemState.NotFound, FileKey = "old-a", Format = "old", Message = "Not found" },
+                new() { Path = "b", State = FolderItemState.AlreadyTried, FileKey = SessionState.KeyFor(Target("B")) },
+                new() { Path = "c", State = FolderItemState.NotFound, FileKey = "old-c" },        // no target any more
+                new() { Path = "d", State = FolderItemState.NotFound, FileKey = "old-d" },        // cannot be read
+                new() { Path = "e", State = FolderItemState.Found, FileKey = "old-e" },
+                new() { Path = "f", State = FolderItemState.Skipped, FileKey = "old-f" },
+                new() { Path = "g", State = FolderItemState.AlreadyTried, FileKey = "old-g" },
+                new() { Path = "h", State = FolderItemState.NotFound },                          // no key on record
+            ],
+            Position = 8,
+        };
+
+        var reset = q.ResetChangedTargets(Detect);
+
+        Assert.Equal(["a", "g"], reset.Select(i => i.Path));
+        Assert.Equal(FolderItemState.Pending, q.Items[0].State);
+        Assert.Null(q.Items[0].Message);
+        Assert.Equal(SessionState.KeyFor(Target("A")), q.Items[0].FileKey);
+        Assert.Equal("Format A", q.Items[0].Format);
+        Assert.Equal(
+            [FolderItemState.AlreadyTried, FolderItemState.NotFound, FolderItemState.NotFound, FolderItemState.Found,
+             FolderItemState.Skipped, FolderItemState.Pending, FolderItemState.NotFound],
+            q.Items.Skip(1).Select(i => i.State));
+        // The run goes back to the first reset file, which lies before the saved position.
+        Assert.Equal(0, q.Position);
+        Assert.Same(q.Items[0], q.Next());
+
+        // Nothing changed: no reset and the position stays.
+        q.Position = 3;
+        Assert.Empty(q.ResetChangedTargets(Detect));
+        Assert.Equal(3, q.Position);
+    }
+
+    [Fact]
     public void ScanIsRecursiveAndClassifies()
     {
         var a = Touch("a.zip");
