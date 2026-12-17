@@ -267,7 +267,9 @@ public class HybridTests
         var res = await Rig.Runner(gpuGuess).RunAsync(new HybridPlan(kernel, Space), "hash", rig.Request(), gpu, CancellationToken.None);
         Assert.Equal(RunOutcome.Exhausted, res.Outcome);
         AssertExactlyOnce(rig.Seen, Space);
-        Assert.Contains(gpu.Runs, r => r.Outcome == RunOutcome.Exhausted);
+        // hashcat took part. After it is stopped to rebalance, the CPU finishes the rest alone when that is quicker
+        // than restarting hashcat, so whether a hashcat run ends exhausted depends on how fast the machine is.
+        Assert.Contains(gpu.Runs, r => r.Outcome is RunOutcome.Exhausted or RunOutcome.Aborted);
         Assert.False(File.Exists(HybridRunner.RestoreFile(rig.Dir, "rk_test")));
     }
 
