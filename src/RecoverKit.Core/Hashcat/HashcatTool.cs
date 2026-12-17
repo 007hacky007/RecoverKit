@@ -216,6 +216,7 @@ public sealed partial class HashcatTool
             {
                 using var process = Process.Start(StartInfo(["--version"]));
                 if (process is null) return _fullVersion = "unknown";
+                NoInput(process);
                 var stdout = process.StandardOutput.ReadToEndAsync();
                 var stderr = process.StandardError.ReadToEndAsync();
                 if (!process.WaitForExit(20_000)) { process.Kill(true); return _fullVersion = "unknown"; }
@@ -239,6 +240,7 @@ public sealed partial class HashcatTool
                 using var p = Process.Start(psi);
                 if (p is not null)
                 {
+                    NoInput(p);
                     var o = p.StandardOutput.ReadToEnd();
                     p.WaitForExit(20_000);
                     _fullVersion = o.Trim();
@@ -258,7 +260,13 @@ public sealed partial class HashcatTool
         return m.Success && int.TryParse(m.Groups[1].Value, out var v) ? v : 0;
     }
 
-    public ProcessStartInfo StartInfo(IEnumerable<string> args, bool redirectStdin = false)
+    /// <summary>
+    /// How every hashcat process starts. Its stdin is always a pipe, never the console RecoverKit runs in: hashcat reads
+    /// key presses (pause, quit, ...) from a terminal on stdin, and on Windows that thread can block for good in
+    /// ReadConsoleInput after the attack is over, so hashcat never exits. A pipe also keeps a key pressed in a terminal
+    /// running the CLI from reaching hashcat. Callers that feed no candidates close it with <see cref="NoInput"/>.
+    /// </summary>
+    public ProcessStartInfo StartInfo(IEnumerable<string> args)
     {
         var psi = new ProcessStartInfo(Exe)
         {
@@ -267,7 +275,7 @@ public sealed partial class HashcatTool
             CreateNoWindow = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            RedirectStandardInput = redirectStdin,
+            RedirectStandardInput = true,
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
         };
@@ -278,10 +286,17 @@ public sealed partial class HashcatTool
         return psi;
     }
 
+    /// <summary>Closes the stdin pipe of a started hashcat that is fed nothing, so it reads end of input.</summary>
+    public static void NoInput(Process process)
+    {
+        try { process.StandardInput.Close(); }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException) { }
+    }
+
     /// <summary>Runs hashcat to completion and returns (exit code, stdout, stderr).</summary>
     public async Task<(int Code, string Out, string Err)> RunAsync(IEnumerable<string> args, TimeSpan timeout, string? stdin = null, CancellationToken ct = default, ProcessPriority? priority = null, bool redactOutput = false, bool preserveOutputBom = false)
     {
-        var psi = StartInfo(args, stdin is not null);
+        var psi = StartInfo(args);
         // --show prints recovered plaintexts: keep them out of the debug log.
         bool redact = redactOutput || psi.ArgumentList.Contains("--show") || psi.ArgumentList.Contains("--hash-info");
         int logId = DebugLog.ProcessStart(psi);
@@ -299,6 +314,7 @@ public sealed partial class HashcatTool
             await p.StandardInput.WriteAsync(stdin);
             p.StandardInput.Close();
         }
+        else NoInput(p);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(timeout);
         try { await p.WaitForExitAsync(cts.Token); }

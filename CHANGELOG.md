@@ -31,6 +31,9 @@ All notable changes to RecoverKit. Downloads are on the
   rules at the end of a rule file) without repeats; UTF-16 wordlists are left to hashcat.
 - Folder scan results cached by an older version are scanned again, and on macOS and Linux file
   names that differ only in case are kept apart.
+- hashcat no longer reads key presses from the console RecoverKit runs in. On Windows hashcat could
+  stay open after an attack had finished when started from a console (the CLI, or a script), and a
+  key pressed in a terminal running the CLI could pause or quit hashcat.
 
 ## [1.12.0] - 2026-12-16
 

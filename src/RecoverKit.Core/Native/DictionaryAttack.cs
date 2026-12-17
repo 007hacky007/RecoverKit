@@ -61,6 +61,7 @@ internal sealed class DictionaryAttack(IReadOnlyList<string> args)
         var elapsed = Stopwatch.StartNew();
         using var process = new Process { StartInfo = psi };
         process.Start();
+        HashcatTool.NoInput(process);
         using var output = new StreamReader(process.StandardOutput.BaseStream, Encoding.Latin1, detectEncodingFromByteOrderMarks: false);
         var error = process.StandardError.ReadToEndAsync(CancellationToken.None);
         var candidates = new List<byte[]>();

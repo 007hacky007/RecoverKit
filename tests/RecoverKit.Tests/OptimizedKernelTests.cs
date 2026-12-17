@@ -32,6 +32,8 @@ public class OptimizedKernelTests
         var target = new HashTarget { FormatId = "TEST", FormatName = "test", Protection = "test", Modes = [12500], HashLines = "test" };
         var session = new RecoverySession(tool, settings) { Devices = [new BackendDevice { Id = 1, Type = "GPU", Backend = "Metal" }] };
         Assert.Equal(SessionOutcome.Stopped, (await session.RunAsync(target, "fixture", [spec], null, default)).Outcome);
+        // hashcat gets a closed pipe for stdin, never a terminal it would read key presses from.
+        Assert.Equal("closed", File.ReadAllText(Path.Combine(t.Path, "stdin.state")).Trim());
         var state = SessionState.Load(settings, target)!;
         Assert.Equal(2, state.Steps.Count);
         Assert.Equal(0, state.StepIndex);
@@ -561,6 +563,7 @@ public class OptimizedKernelTests
                 exit;;
             esac
             printf '%s\n' "$@" > run.args
+            if [ -t 0 ]; then echo terminal; elif [ ! -p /dev/stdin ]; then echo inherited; elif read -r stdin_line; then echo data; else echo closed; fi > stdin.state
             run_exit=2
             test -f exit-code && read run_exit < exit-code
             if test -f exhaust-optimized; then case " $* " in *" -O "*) run_exit=1;; esac; fi

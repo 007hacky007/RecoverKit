@@ -54,12 +54,13 @@ public static class CandidateExport
         // Natural order for masks (hashcat otherwise orders by Markov statistics, which reads oddly in a dictionary).
         string[] extra = a.Args.Contains("3") && a.Args.IndexOf("-a") is int ai && ai >= 0 && ai + 1 < a.Args.Count && a.Args[ai + 1] == "3"
             ? ["--markov-disable"] : [];
-        var psi = tool.StartInfo(["--stdout", "--quiet", .. extra, .. a.Args, .. deviceArguments ?? []], redirectStdin: a.Stdin is not null);
+        var psi = tool.StartInfo(["--stdout", "--quiet", .. extra, .. a.Args, .. deviceArguments ?? []]);
         int logId = DebugLog.ProcessStart(psi, "candidate export");
         using var p = new Process { StartInfo = psi };
         p.Start();
         Task pump = Task.CompletedTask;
-        if (a.Stdin is not null)
+        if (a.Stdin is null) HashcatTool.NoInput(p);
+        else
         {
             var src = a.Stdin;
             pump = Task.Run(() =>

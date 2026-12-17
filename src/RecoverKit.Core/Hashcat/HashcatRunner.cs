@@ -654,7 +654,7 @@ public sealed partial class HashcatRunner(HashcatTool tool)
         OutputLine?.Invoke("hashcat " + string.Join(' ', args.Select(Quote)));
 
         bool useStdin = r.Attack.Stdin is not null && !r.Restore;
-        var psi = tool.StartInfo(args, useStdin);
+        var psi = tool.StartInfo(args);
         int logId = DebugLog.ProcessStart(psi, $"attack run, mode {r.Mode}, restore={r.Restore}, stdin generator={useStdin}, priority={r.Settings.Priority}");
         var sw = Stopwatch.StartNew();
         using var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
@@ -703,6 +703,7 @@ public sealed partial class HashcatRunner(HashcatTool tool)
         };
 
         p.Start();
+        if (!useStdin) HashcatTool.NoInput(p);
         TrySetPriority(p, r.Settings.Priority);
         if (r.Guard is { Active: true } g)
         {

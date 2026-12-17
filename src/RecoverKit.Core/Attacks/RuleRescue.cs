@@ -230,6 +230,7 @@ internal static class RuleRescue
         psi.StandardOutputEncoding = Encoding.Latin1;
         using var process = new Process { StartInfo = psi };
         process.Start();
+        HashcatTool.NoInput(process);
         using var cancel = ct.Register(() => { try { process.Kill(true); } catch (InvalidOperationException) { } });
         var error = process.StandardError.ReadToEndAsync(CancellationToken.None);
         try

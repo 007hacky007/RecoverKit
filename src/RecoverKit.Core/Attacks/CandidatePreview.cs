@@ -389,6 +389,7 @@ public static class CandidatePreview
 
         using var proc = Process.Start(psi);
         if (proc is null) return [];
+        HashcatTool.NoInput(proc);
         _ = proc.StandardError.ReadToEndAsync();
         using var reg = ct.Register(() => { try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { } });
         var list = new List<string>(Math.Min(count, 1024));
